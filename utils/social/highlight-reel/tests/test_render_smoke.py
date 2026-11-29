@@ -281,3 +281,32 @@ def test_shared_workspace_and_output_paths_under_utils_social():
     assert cfg.output_root.name == "output"
     assert cfg.workspace_root.parent.name == "social"
     assert _resolve_match_dir("nonexistent_slug_xyz", cfg).name == "nonexistent_slug_xyz"
+
+
+def test_live_clip_pure_squad_accents_differ_across_squads(tmp_path: Path):
+    from gscc_highlights.framing import build_layout
+    from gscc_highlights.overlays import render_clip_backdrop, render_clip_top_overlay
+
+    cfg = load_config()
+    layout = build_layout(cfg, None)
+    clip = ClipSpec(
+        clip_id=1, enabled=True, status="ok", confidence="high", source_video_index=0,
+        ticker_flip_sec=8.0, prev_ball_flip_sec=1.0, start_sec=1.0, end_sec=5.0,
+        event_type="six", innings_number=2, over_ball="12.1", badge="MAXIMUM 6",
+        headline="Ritesh launches it!", subtext="38* (21)", score_text="GSCC 99/2 (12.1 ov)", priority=80,
+    )
+    tg_info = MatchInfo(slug="tg", title="Opp vs GSCC Tigers", gscc_team="GSCC Tigers")
+    tc_info = MatchInfo(slug="tc", title="Opp vs GSCC ThunderCats", gscc_team="GSCC ThunderCats")
+
+    tg_top = Image.open(render_clip_top_overlay(tg_info, clip, cfg, tmp_path / "tg_top.png", layout=layout)).convert("RGBA")
+    tc_top = Image.open(render_clip_top_overlay(tc_info, clip, cfg, tmp_path / "tc_top.png", layout=layout)).convert("RGBA")
+    # Video rim pixel (x=540, y=video_y-1): Tigers = Amber (#F59E0B -> high R, low B), ThunderCats = Violet (#C084FC -> high B)
+    tg_rim = tg_top.getpixel((540, layout.video_y - 1))
+    tc_rim = tc_top.getpixel((540, layout.video_y - 1))
+    assert tg_rim[0] > 220 and tg_rim[2] < 40, f"Expected pure amber rim for Tigers, got {tg_rim}"
+    assert tc_rim[2] > 220 and tc_rim[0] > 160, f"Expected pure violet rim for ThunderCats, got {tc_rim}"
+
+    tg_bg = Image.open(render_clip_backdrop(cfg, tmp_path / "tg_bg.png", team_name="GSCC Tigers", layout=layout)).convert("RGB")
+    tc_bg = Image.open(render_clip_backdrop(cfg, tmp_path / "tc_bg.png", team_name="GSCC ThunderCats", layout=layout)).convert("RGB")
+    # Lower backdrop floodlight (x=540, y=1680): ThunderCats blue channel clearly exceeds Tigers blue channel
+    assert tc_bg.getpixel((540, 1680))[2] > tg_bg.getpixel((540, 1680))[2] + 35

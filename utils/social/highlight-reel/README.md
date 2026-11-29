@@ -480,7 +480,7 @@ utils/social/highlight-reel/
 │   ├── templates/                  # Animated HTML/CSS/GSAP intro, innings break & full-time cards
 │   └── assets/                     # Bundled GSAP + Inter-Variable.woff2 for offline HyperFrames renders
 ├── src/gscc_highlights/       # Core pipeline modules
-└── tests/                     # Automated pytest suite (48 tests)
+└── tests/                     # Automated pytest suite (49 tests)
 ```
 
 ### Module Map (`src/gscc_highlights/`)

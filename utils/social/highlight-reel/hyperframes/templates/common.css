@@ -26,29 +26,29 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: #000; 
 .abs { position: absolute; left: 0; width: 1080px; text-align: center; }
 .layer { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; }
 
-/* 80% GSCC Maroon/Gold + 20% Squad Sub-Brand Glow */
+/* 80% GSCC Maroon/Gold + 20% pure Squad Sub-Brand Glow */
 .bg-intro {
   background:
     radial-gradient(ellipse 70% 38% at 18% 20%, rgba(158, 27, 27, 0.56), transparent 70%),
-    radial-gradient(ellipse 62% 32% at 86% 78%, color-mix(in srgb, var(--squad-accent) 26%, transparent), transparent 72%),
+    radial-gradient(ellipse 64% 34% at 86% 78%, color-mix(in srgb, var(--squad-accent) 34%, transparent), transparent 72%),
     linear-gradient(180deg, #0e0c0b 0%, #1a0d0c 100%);
 }
 .bg-break {
   background:
     radial-gradient(ellipse 58% 28% at 50% 44%, rgba(158, 27, 27, 0.62), transparent 72%),
-    radial-gradient(ellipse 48% 26% at 50% 68%, color-mix(in srgb, var(--squad-accent) 26%, transparent), transparent 74%),
+    radial-gradient(ellipse 52% 28% at 50% 68%, color-mix(in srgb, var(--squad-accent) 34%, transparent), transparent 74%),
     linear-gradient(180deg, #0e0c0b 0%, #1a0d0c 100%);
 }
 .bg-outro {
   background:
     radial-gradient(ellipse 52% 28% at 84% 20%, rgba(158, 27, 27, 0.58), transparent 72%),
-    radial-gradient(ellipse 52% 28% at 16% 74%, color-mix(in srgb, var(--squad-accent) 24%, transparent), transparent 74%),
+    radial-gradient(ellipse 56% 30% at 16% 76%, color-mix(in srgb, var(--squad-accent) 34%, transparent), transparent 74%),
     linear-gradient(180deg, #1a0d0c 0%, #0e0c0b 100%);
 }
 
 .watermark {
   position: absolute; left: 230px; top: 650px; width: 620px; height: 620px;
-  object-fit: contain; opacity: 0.045; pointer-events: none;
+  object-fit: contain; opacity: 0.06; pointer-events: none;
 }
 
 .pill-gold {
@@ -64,7 +64,7 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: #000; 
 }
 .panel {
   background: linear-gradient(180deg, rgba(22, 18, 17, 0.94), rgba(14, 12, 11, 0.96));
-  border: 1.5px solid color-mix(in srgb, var(--squad-accent) 42%, rgba(201, 162, 39, 0.58));
+  border: 2px solid color-mix(in srgb, var(--squad-accent) 78%, transparent);
   border-radius: 22px;
 }
 .tag { display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; font-weight: 900; letter-spacing: 0.04em; white-space: nowrap; }

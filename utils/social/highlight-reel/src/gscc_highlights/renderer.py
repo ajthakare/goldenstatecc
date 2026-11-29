@@ -33,7 +33,7 @@ from gscc_highlights.overlays import (
 )
 from gscc_highlights.video_io import get_ffmpeg_paths, probe_video, resolve_hq_stream_url
 
-OVERLAY_SCHEMA_VERSION = "v6.0"
+OVERLAY_SCHEMA_VERSION = "v6.1"
 
 
 def _sponsor_fingerprint(config: ClubConfig) -> tuple:
@@ -912,9 +912,9 @@ def render_reel(
     squad_tname = "" if mi.is_derby else mi.gscc_team
     sq_key = config.squad_key(squad_tname) or "club"
     sp_fp = _sponsor_fingerprint(config)
-    backdrop_png = overlay_dir / f"clip_backdrop_v6_{sq_key}.png"
+    backdrop_png = overlay_dir / f"clip_backdrop_{OVERLAY_SCHEMA_VERSION}_{sq_key}.png"
     if not backdrop_png.exists() or no_cache:
-        render_clip_backdrop(config, backdrop_png, team_name=squad_tname)
+        render_clip_backdrop(config, backdrop_png, team_name=squad_tname, layout=layout)
 
     # 1. Animated HyperFrames Intro (2.4s, starts immediately on frame 0) + 1:1 Cover Export
     teaser_clip, teaser_vp = _pick_teaser_clip(enabled_clips, part_map)
@@ -1326,9 +1326,9 @@ def render_blitz_reel(
     squad_tname = "" if mi.is_derby else mi.gscc_team
     sq_key = blitz_cfg.squad_key(squad_tname) or "club"
     sp_fp = _sponsor_fingerprint(blitz_cfg)
-    backdrop_png = overlay_dir / f"clip_backdrop_v6_{sq_key}.png"
+    backdrop_png = overlay_dir / f"clip_backdrop_{OVERLAY_SCHEMA_VERSION}_{sq_key}.png"
     if not backdrop_png.exists() or no_cache:
-        render_clip_backdrop(blitz_cfg, backdrop_png, team_name=squad_tname)
+        render_clip_backdrop(blitz_cfg, backdrop_png, team_name=squad_tname, layout=layout)
 
     teaser_clip, teaser_vp = _pick_teaser_clip(chosen, part_map)
     teaser_start = _pick_peak_action_start(teaser_clip, teaser_vp, blitz_cfg.intro_sec) if (teaser_clip and teaser_vp and Path(teaser_vp.local_path).exists()) else 0.0
@@ -1482,9 +1482,9 @@ def render_potm_reel(
     squad_tname = "" if mi.is_derby else mi.gscc_team
     sq_key = potm_cfg.squad_key(squad_tname) or "club"
     sp_fp = _sponsor_fingerprint(potm_cfg)
-    backdrop_png = overlay_dir / f"clip_backdrop_v6_{sq_key}.png"
+    backdrop_png = overlay_dir / f"clip_backdrop_{OVERLAY_SCHEMA_VERSION}_{sq_key}.png"
     if not backdrop_png.exists() or no_cache:
-        render_clip_backdrop(potm_cfg, backdrop_png, team_name=squad_tname)
+        render_clip_backdrop(potm_cfg, backdrop_png, team_name=squad_tname, layout=layout)
 
     resolved_photo = Path(photo_path).expanduser().resolve() if photo_path else None
     if resolved_photo and not resolved_photo.exists():

@@ -363,8 +363,9 @@ def _make_stadium_canvas(
     w, h = config.width, config.height
     c = config.colors
     sq_accent, sq_glow = config.squad_theme(team_name)
-    glow_1_hex = _blend_hex(c.crimson_glow, sq_glow, 0.30 if team_name else 0.0)
-    glow_2_hex = _blend_hex(c.gold_bright, sq_accent, 0.45 if team_name else 0.0)
+    has_squad = bool(team_name and config.squad_key(team_name))
+    glow_1_hex = c.crimson_glow
+    glow_2_hex = _blend_hex(sq_glow, sq_accent, 0.58) if has_squad else c.gold_bright
     sw, sh = w // 4, h // 4  # 270x480 fast compute grid -> bicubic upscale (~12ms)
 
     yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
@@ -1331,9 +1332,53 @@ def render_innings_break_card(
 # ---------------------------------------------------------------------------
 
 
-def render_clip_backdrop(config: ClubConfig, out_path: Path, team_name: str = "") -> Path:
-    """Static brand backdrop (80% GSCC + 20% Squad Accent Glow, no decorative lines) behind every clip."""
-    img = _make_stadium_canvas(config, transparent_scrim=False, mood="break", decor=False, team_name=team_name)
+def render_clip_backdrop(
+    config: ClubConfig,
+    out_path: Path,
+    team_name: str = "",
+    layout: Layout | None = None,
+) -> Path:
+    """Static brand backdrop (80% GSCC Maroon/Obsidian + 20% pure Squad Accent floodlights & crest watermark)."""
+    w, h = config.width, config.height
+    c = config.colors
+    has_squad = bool(team_name and config.squad_key(team_name))
+    if has_squad:
+        sq_accent, sq_glow = config.squad_theme(team_name)
+        sw, sh = w // 4, h // 4
+        yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
+        xn = xx / float(sw - 1)
+        yn = yy / float(sh - 1)
+        br0, bg0, bb0 = _hex_rgba(c.obsidian_deep)[:3]
+        br1, bg1, bb1 = _hex_rgba("#160B0A")[:3]
+        r = br0 + (br1 - br0) * yn
+        g = bg0 + (bg1 - bg0) * yn
+        b = bb0 + (bb1 - bb0) * yn
+        # Club maroon bloom top-left; pure squad floodlights top-right (above header) & bottom (below progress bar)
+        g_club = np.exp(-(((xn - 0.14) / 0.44) ** 2 + ((yn - 0.14) / 0.20) ** 2))
+        cr, cg, cb = _hex_rgba(c.crimson_glow)[:3]
+        g_sq1 = np.exp(-(((xn - 0.84) / 0.46) ** 2 + ((yn - 0.16) / 0.19) ** 2))
+        g_sq2 = np.exp(-(((xn - 0.50) / 0.60) ** 2 + ((yn - 0.88) / 0.17) ** 2))
+        ar, ag, ab = _hex_rgba(sq_accent)[:3]
+        gr, gg, gb = _hex_rgba(sq_glow)[:3]
+        sr = gr * 0.40 + ar * 0.60
+        sg = gg * 0.40 + ag * 0.60
+        sb = gb * 0.40 + ab * 0.60
+        r = np.clip(r + g_club * (cr - r) * 0.50 + g_sq1 * (sr - r) * 0.45 + g_sq2 * (sr - r) * 0.48, 0, 255)
+        g = np.clip(g + g_club * (cg - g) * 0.50 + g_sq1 * (sg - g) * 0.45 + g_sq2 * (sg - g) * 0.48, 0, 255)
+        b = np.clip(b + g_club * (cb - b) * 0.50 + g_sq1 * (sb - b) * 0.45 + g_sq2 * (sb - b) * 0.48, 0, 255)
+        a = np.full_like(r, 255.0)
+        img = Image.fromarray(np.stack([r, g, b, a], axis=-1).astype(np.uint8), mode="RGBA").resize((w, h), Image.Resampling.BICUBIC)
+        # Subtle 7.5% squad crest watermark tucked cleanly below the progress bar
+        wm = _load_squad_logo(config, team_name, 310)
+        if wm is not None:
+            wr, wg, wb, wa = wm.split()
+            wa = Image.fromarray((np.asarray(wa, dtype=np.float32) * 0.075).clip(0, 255).astype(np.uint8), mode="L")
+            wm_faint = Image.merge("RGBA", (wr, wg, wb, wa))
+            py = (layout.progress_y if (layout and layout.progress_y is not None) else 1367) + 58
+            py = min(h - wm_faint.height - 40, max(1390, py))
+            img.alpha_composite(wm_faint, ((w - wm_faint.width) // 2, py))
+    else:
+        img = _make_stadium_canvas(config, transparent_scrim=False, mood="break", decor=False, team_name="")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(out_path)
     return out_path
@@ -1350,15 +1395,17 @@ def render_clip_top_overlay(
     innings_split: int | None = None,
     header_override: tuple[str, str, str] | None = None,
 ) -> Path:
-    """Render static transparent 1080x1920 RGBA overlay: 540px-centered Top Bar, hairlines & progress bar."""
+    """Render static transparent 1080x1920 RGBA overlay: 540px-centered Top Bar, video rim & progress bar."""
     w, h = config.width, config.height
     c = config.colors
     layout = layout or build_layout(config, None)
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    sq_accent, _ = config.squad_theme("" if match_info.is_derby else match_info.gscc_team)
-    rim_hex = _blend_hex(c.gold_accent, sq_accent, 0.42 if not match_info.is_derby else 0.0)
+    has_squad = bool(not match_info.is_derby and config.squad_key(match_info.gscc_team))
+    sq_accent, _ = config.squad_theme(match_info.gscc_team if has_squad else "")
+    rim_hex = sq_accent if has_squad else c.gold_accent
+    prog_hex = sq_accent if has_squad else c.gold_soft
 
     # --- 1. SLIM LIVE-CONTEXT TOP BAR (x=96..984 -> dead-centered on 540px & safe on 19.5:9 full-screen phones!) ---
     hdr_x1 = max(TOP_BAR_X, config.safe_left_x)
@@ -1370,12 +1417,21 @@ def render_clip_top_overlay(
         hdr_w,
         hdr_h,
         radius=20,
-        fill_top=_hex_rgba(c.surface_glass, 232),
-        fill_bot=_hex_rgba(c.obsidian_deep, 240),
-        outline=_hex_rgba(rim_hex, 175),
+        fill_top=_hex_rgba(c.surface_glass, 236),
+        fill_bot=_hex_rgba(c.obsidian_deep, 244),
+        outline=_hex_rgba(rim_hex, 225 if has_squad else 175),
         outline_width=2,
-        top_bar=(4, _hex_rgba(rim_hex, 235)),
+        top_bar=(5 if has_squad else 4, _hex_rgba(rim_hex, 255 if has_squad else 235)),
     )
+    if has_squad:
+        gw_p, gh_p = min(175, hdr_w), hdr_h
+        gyy, gxx = np.mgrid[0:gh_p, 0:gw_p].astype(np.float32)
+        g_rad = np.exp(-(((gxx - 58.0) / 52.0) ** 2 + ((gyy - gh_p / 2.0) / 48.0) ** 2))
+        ar, ag, ab = _hex_rgba(sq_accent)[:3]
+        halo = np.zeros((gh_p, gw_p, 4), dtype=np.uint8)
+        halo[..., 0], halo[..., 1], halo[..., 2] = ar, ag, ab
+        halo[..., 3] = np.clip(g_rad * 88.0, 0, 255).astype(np.uint8)
+        top_panel.alpha_composite(Image.fromarray(halo, mode="RGBA"), (0, 0))
     img.alpha_composite(top_panel, (hdr_x1, hdr_y1))
 
     # Left: Squad Crest (or GSCC Club Crest on derbies / fallback)
@@ -1406,7 +1462,7 @@ def render_clip_top_overlay(
         p_outline, p_fg = None, _hex_rgba(c.obsidian_deep)
     else:
         p_fill_t, p_fill_b = _hex_rgba("#27211E", 235), _hex_rgba("#1C1715", 235)
-        p_outline, p_fg = _hex_rgba(rim_hex, 150), _hex_rgba(c.gold_soft)
+        p_outline, p_fg = _hex_rgba(rim_hex, 210 if has_squad else 150), _hex_rgba(prog_hex)
 
     phase_pill = _make_clipped_panel(
         ph_w, ph_h, radius=12, fill_top=p_fill_t, fill_bot=p_fill_b, outline=p_outline, outline_width=1 if p_outline else 0
@@ -1439,37 +1495,52 @@ def render_clip_top_overlay(
     _draw_text_top(draw, tx, y_t1, match_str, f_match, _hex_rgba(c.pure_white))
     _draw_text_top(draw, tx, y_t1 + mh + 10, meta_str, f_meta, _hex_rgba(c.muted_text))
 
-    # --- 2. VIDEO FRAME TRIM HAIRLINES ---
+    # --- 2. VIDEO FRAME TRIM HAIRLINES (pure squad accent + soft glow within ±6px safe clearance) ---
     vy1 = layout.video_y
     vy2 = layout.video_y + layout.video_h
-    for offset in range(1, 8):
-        a = int(90 * (1.0 - offset / 8.0))
-        draw.line([(0, vy1 - 2 - offset), (w, vy1 - 2 - offset)], fill=(0, 0, 0, a), width=1)
-        draw.line([(0, vy2 + 2 + offset), (w, vy2 + 2 + offset)], fill=(0, 0, 0, a), width=1)
-    draw.rectangle([(0, vy1 - 2), (w, vy1)], fill=_hex_rgba(rim_hex, 235))
-    draw.rectangle([(0, vy2), (w, vy2 + 2)], fill=_hex_rgba(rim_hex, 235))
+    if has_squad:
+        for dy, alpha in [(-6, 36), (-4, 80), (-2, 165)]:
+            draw.line([(0, vy1 + dy), (w, vy1 + dy)], fill=_hex_rgba(rim_hex, alpha), width=2)
+            draw.line([(0, vy2 - dy), (w, vy2 - dy)], fill=_hex_rgba(rim_hex, alpha), width=2)
+        draw.rectangle([(0, vy1 - 3), (w, vy1 + 1)], fill=_hex_rgba(rim_hex, 245))
+        draw.rectangle([(0, vy2 - 1), (w, vy2 + 3)], fill=_hex_rgba(rim_hex, 245))
+    else:
+        for offset in range(1, 8):
+            a = int(90 * (1.0 - offset / 8.0))
+            draw.line([(0, vy1 - 2 - offset), (w, vy1 - 2 - offset)], fill=(0, 0, 0, a), width=1)
+            draw.line([(0, vy2 + 2 + offset), (w, vy2 + 2 + offset)], fill=(0, 0, 0, a), width=1)
+        draw.rectangle([(0, vy1 - 2), (w, vy1)], fill=_hex_rgba(rim_hex, 235))
+        draw.rectangle([(0, vy2), (w, vy2 + 2)], fill=_hex_rgba(rim_hex, 235))
 
     # --- 3. REEL PROGRESS: x=96..908 (safe from both left bezel & right IG icons!) ---
     if layout.progress_y is not None and clip_total and clip_index is not None and clip_total > 1:
         bx0 = max(LOWER_CARD_X, config.safe_left_x)
         bx1 = min(bx0 + LOWER_CARD_W, config.safe_right_x - 2)
         by0 = layout.progress_y
-        draw.rounded_rectangle([(bx0, by0), (bx1, by0 + 6)], radius=3, fill=_hex_rgba(c.warm_white, 60))
-        done_x = bx0 + int((bx1 - bx0) * (clip_index + 1) / clip_total)
-        draw.rounded_rectangle([(bx0, by0), (done_x, by0 + 6)], radius=3, fill=_hex_rgba(c.gold_soft, 255))
+        draw.rounded_rectangle([(bx0, by0), (bx1, by0 + 7)], radius=3, fill=_hex_rgba(c.warm_white, 55))
+        done_x = bx0 + max(12, int((bx1 - bx0) * (clip_index + 1) / clip_total))
+        draw.rounded_rectangle([(bx0, by0), (done_x, by0 + 7)], radius=3, fill=_hex_rgba(prog_hex, 255))
+        if has_squad:
+            dot_x = min(bx1 - 6, max(bx0 + 6, done_x))
+            draw.ellipse(
+                [dot_x - 6, by0 - 3, dot_x + 6, by0 + 10],
+                fill=_hex_rgba(c.pure_white, 245),
+                outline=_hex_rgba(prog_hex, 255),
+                width=2,
+            )
         f_cnt = _load_font(config, 21, "extrabold")
         cnt = f"{clip_index + 1} / {clip_total}"
         cw_, _, _ = _measure_tracked(draw, cnt, f_cnt, tracking=2)
         cnt_x = bx1 - cw_
-        _draw_text_top(draw, cnt_x, by0 + 20, cnt, f_cnt, _hex_rgba(c.gold_soft), tracking=2)
+        _draw_text_top(draw, cnt_x, by0 + 20, cnt, f_cnt, _hex_rgba(prog_hex), tracking=2)
         if innings_split is not None and 0 < innings_split < clip_total:
             nx = bx0 + int((bx1 - bx0) * innings_split / clip_total)
-            draw.rectangle([(nx - 1, by0 - 5), (nx + 1, by0 + 11)], fill=_hex_rgba(c.pure_white, 225))
+            draw.rectangle([(nx - 1, by0 - 5), (nx + 1, by0 + 12)], fill=_hex_rgba(c.pure_white, 225))
             in1_active = clip.innings_number == 1
             f_off = _load_font(config, 18, "bold")
             f_on = _load_font(config, 18, "black")
             col_off = _hex_rgba(c.muted_text, 150)
-            col_on = _hex_rgba(c.gold_soft, 255)
+            col_on = _hex_rgba(prog_hex, 255)
             lbl1_w, _, _ = _measure_tracked(draw, "1ST INN", f_on if in1_active else f_off, tracking=3)
             _draw_text_top(draw, bx0, by0 + 22, "1ST INN", f_on if in1_active else f_off, col_on if in1_active else col_off, tracking=3)
             lbl2_f = f_off if in1_active else f_on
@@ -1494,8 +1565,9 @@ def render_clip_lower_card(
     cw = min(LOWER_CARD_W, config.safe_right_x - lx - 2)
     ch = LOWER_CARD_H
     pill_bg, pill_fg, accent_hex, display_badge = _event_palette(clip, config)
-    sq_accent, _ = config.squad_theme("" if match_info.is_derby else match_info.gscc_team)
-    border_hex = accent_hex if clip.event_type == "wicket" else _blend_hex(accent_hex, sq_accent, 0.38 if not match_info.is_derby else 0.0)
+    has_squad = bool(not match_info.is_derby and config.squad_key(match_info.gscc_team))
+    sq_accent, _ = config.squad_theme(match_info.gscc_team if has_squad else "")
+    border_hex = sq_accent if has_squad else accent_hex
 
     card = _make_clipped_panel(
         cw,
@@ -1503,11 +1575,13 @@ def render_clip_lower_card(
         radius=22,
         fill_top=_hex_rgba(c.surface_glass, 240),
         fill_bot=_hex_rgba(c.obsidian_deep, 246),
-        outline=_hex_rgba(border_hex, 168),
-        outline_width=2,
+        outline=_hex_rgba(border_hex, 225 if has_squad else 168),
+        outline_width=3 if has_squad else 2,
         left_bar=(10, _hex_rgba(accent_hex, 255)),
     )
     draw = ImageDraw.Draw(card)
+    if has_squad:
+        draw.line([(28, 2), (cw - 28, 2)], fill=_hex_rgba(sq_accent, 245), width=3)
 
     pad_l = 34
     pad_r = 28

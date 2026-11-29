@@ -33,7 +33,7 @@
       #o-potm { margin-top: 16px; width: 812px; }
       .potm-big {
         height: 60px; display: flex; align-items: center; padding: 0 14px; border-radius: 15px;
-        border: 2px solid color-mix(in srgb, var(--squad-accent) 45%, rgba(212, 175, 55, 0.75)); background: rgba(22, 18, 17, 0.92);
+        border: 2px solid color-mix(in srgb, var(--squad-accent) 82%, transparent); background: rgba(22, 18, 17, 0.92);
       }
       .potm-big .lbl { padding: 0 13px; height: 34px; display: flex; align-items: center; border-radius: 9px; background: var(--gold-soft); color: #14100e; font-size: 17px; font-weight: 900; letter-spacing: 0.1em; margin-right: 18px; white-space: nowrap; }
       .potm-big .who { font-size: 29px; font-weight: 800; white-space: nowrap; }
@@ -194,16 +194,12 @@
         const cp = el("div", "sp-copy");
         cp.appendChild(el("div", "sp-kicker", "MATCH HIGHLIGHTS PRESENTED BY"));
         const extra = C.platinum.handle ? ("  •  " + C.platinum.handle) : (C.platinum.subtitle ? ("  •  " + C.platinum.subtitle) : "");
-        cp.appendChild(el("div", "sp-name", esc((C.platinum.name || "Official Partner") + extra)));
+        const pnm = el("div", "sp-name", esc((C.platinum.name || "Official Partner") + extra));
+        cp.appendChild(pnm);
         box.appendChild(cp);
         spWrap.appendChild(box);
         const subAvail = Math.max(240, cp.clientWidth - 8);
-        fit(nm, subAvail, 23, 17);
-        if (cp.children.length > 1) {
-          cp.children[1].style.overflow = "visible";
-          cp.children[1].style.textOverflow = "clip";
-          fit(cp.children[1], subAvail, 17, 13);
-        }
+        fit(pnm, subAvail, 23, 17);
       } else if (C.gold && C.gold.length) {
         const strip = el("div", "gold-strip");
         strip.appendChild(el("div", "gk", "OFFICIAL GOLD PARTNERS"));
