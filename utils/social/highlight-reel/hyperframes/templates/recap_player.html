@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en" data-resolution="portrait">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <script src="assets/gsap.min.js"></script>
+    <style>
+/*__COMMON_CSS__*/
+      #bglayer {
+        position: absolute; left: 0; top: 0; width: 1080px; height: 1920px;
+        object-fit: cover; transform-origin: 50% 48%;
+      }
+      /* Symmetric 540px Top Header (y=252 standard / y=226 compact -> 100% inside 3:4 & 4:5 IG Profile Grid!) */
+      #hdr {
+        position: absolute; left: 150px; top: 252px; width: 780px;
+        display: flex; flex-direction: column; align-items: center;
+      }
+      #hdr > * { flex: none; }
+      #crests { height: 74px; display: flex; align-items: center; justify-content: center; }
+      #top-pill {
+        margin-top: 12px; padding: 10px 34px; border-radius: 36px; white-space: nowrap;
+        font-size: 21px; font-weight: 900; letter-spacing: 0.16em; text-align: center;
+      }
+      #top-pill.gold {
+        background: linear-gradient(180deg, var(--gold-soft), var(--gold-accent)); color: #14100e;
+      }
+      #top-pill.squad {
+        background: linear-gradient(180deg, rgba(34, 26, 24, 0.95), rgba(18, 14, 13, 0.98));
+        border: 2px solid var(--squad-accent); color: var(--squad-accent);
+      }
+      #top-pill.loss {
+        background: linear-gradient(180deg, var(--maroon-hover), var(--maroon-dark));
+        border: 2px solid var(--squad-accent); color: var(--pure-white);
+      }
+      #score-strip {
+        margin-top: 10px; padding: 7px 26px; border-radius: 26px; white-space: nowrap;
+        background: rgba(24, 18, 16, 0.92); border: 1.5px solid color-mix(in srgb, var(--squad-accent) 58%, transparent);
+        font-size: 20px; font-weight: 800; letter-spacing: 0.05em; color: var(--warm-white); font-variant-numeric: tabular-nums;
+      }
+
+      /* Symmetric 540px Stat Dock (x=160..920 -> clears 96px left phone bezel AND >920px right IG rail!) */
+      #dock {
+        position: absolute; left: 150px; top: 1114px; width: 780px; border-radius: 24px;
+        padding: 22px 26px 22px; overflow: hidden;
+        background: linear-gradient(180deg, rgba(22, 18, 17, 0.96), rgba(14, 12, 11, 0.98));
+        border: 3px solid var(--squad-accent);
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+      }
+      #dock-topline {
+        position: absolute; left: 34px; right: 34px; top: 0; height: 4px; border-radius: 2px;
+        background: var(--squad-accent);
+      }
+      #dock.mvp #dock-topline { background: var(--gold-soft); }
+      #dock-row1 { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+      #badge {
+        position: relative; overflow: hidden; padding: 8px 18px; border-radius: 10px;
+        font-size: 19px; font-weight: 900; letter-spacing: 0.12em; white-space: nowrap;
+      }
+      #badge.mvp { background: linear-gradient(180deg, var(--gold-soft), var(--gold-accent)); color: #14100e; }
+      #badge.bowl { background: linear-gradient(180deg, var(--crimson-signal), var(--maroon-dark)); color: #fff; }
+      #badge.bat { background: var(--squad-accent); color: #14100e; }
+      #shine {
+        position: absolute; top: 0; left: -110px; width: 70px; height: 100%;
+        background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.68), transparent);
+      }
+      #role-lbl { font-size: 17px; font-weight: 800; letter-spacing: 0.14em; color: var(--squad-accent); white-space: nowrap; }
+      #pname {
+        margin-top: 14px; font-size: 52px; font-weight: 900; color: var(--pure-white);
+        line-height: 1.04; letter-spacing: -0.01em; white-space: nowrap;
+      }
+
+      /* Stat Tiles Grid */
+      #tiles { margin-top: 16px; display: flex; gap: 12px; align-items: stretch; height: 128px; }
+      .ar-tile {
+        flex: 1; min-width: 0; border-radius: 16px; padding: 12px 16px;
+        background: linear-gradient(180deg, #221b19, #14100e);
+        border: 2px solid color-mix(in srgb, var(--squad-accent) 72%, transparent);
+        display: flex; flex-direction: column; justify-content: space-between;
+      }
+      .ar-tile.bowl { border-color: rgba(217, 43, 43, 0.72); }
+      .ar-top { display: flex; align-items: center; justify-content: space-between; }
+      .ar-tag { padding: 4px 11px; border-radius: 7px; font-size: 15px; font-weight: 900; letter-spacing: 0.12em; }
+      .ar-tag.bat { background: var(--gold-soft); color: #14100e; }
+      .ar-tag.bowl { background: var(--crimson-signal); color: #fff; }
+      .ar-meta { font-size: 15px; font-weight: 800; letter-spacing: 0.06em; color: var(--squad-accent); font-variant-numeric: tabular-nums; }
+      .ar-tile.bowl .ar-meta { color: var(--warm-white); }
+      .ar-big { font-size: 42px; font-weight: 900; line-height: 1; color: var(--gold-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .ar-tile.bowl .ar-big { color: var(--pure-white); }
+      .ar-sub { font-size: 15px; font-weight: 700; color: var(--muted-text); white-space: nowrap; }
+
+      .hero-tile {
+        flex: none; border-radius: 16px; padding: 14px 16px;
+        background: linear-gradient(180deg, #241c19, #14100e);
+        border: 2px solid color-mix(in srgb, var(--squad-accent) 82%, transparent);
+        display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      }
+      .hero-big { font-size: 48px; font-weight: 900; line-height: 1.02; color: var(--gold-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .hero-lbl { font-size: 15px; font-weight: 800; letter-spacing: 0.14em; color: var(--muted-text); white-space: nowrap; }
+      .chip-tile {
+        flex: 1; min-width: 0; border-radius: 14px; padding: 16px 8px 14px;
+        background: linear-gradient(180deg, #1e1816, #120e0d);
+        border: 1.5px solid color-mix(in srgb, var(--squad-accent) 48%, transparent);
+        display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      }
+      .chip-val { font-size: 38px; font-weight: 900; line-height: 1; color: var(--pure-white); white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .chip-lbl { font-size: 13px; font-weight: 800; letter-spacing: 0.08em; color: var(--squad-accent); white-space: nowrap; }
+
+      #foot {
+        position: absolute; left: 150px; width: 780px; top: 1436px; text-align: center;
+        font-size: 20px; font-weight: 700; letter-spacing: 0.03em; color: var(--gold-soft);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-width="1080" data-height="1920">
+      <img id="bglayer" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="0" alt="" />
+      <div id="hdr" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="1">
+        <div id="crests"></div>
+        <div id="top-pill"></div>
+        <div id="score-strip"></div>
+      </div>
+      <div id="dock" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="2">
+        <div id="dock-topline"></div>
+        <div id="dock-row1">
+          <div id="badge"><span id="badge-txt"></span><div id="shine"></div></div>
+          <div id="role-lbl"></div>
+        </div>
+        <div id="pname"></div>
+        <div id="tiles"></div>
+      </div>
+      <div id="foot" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="3"></div>
+    </div>
+    <script>
+/*__CARD_DATA__*/
+/*__COMMON_JS__*/
+      const D = C.duration;
+      $("bglayer").src = C.bgImage;
+
+      const crestSz = C.compact ? 68 : 74;
+      $("crests").style.height = crestSz + "px";
+      $("crests").appendChild(crestImgs(C.crests, crestSz));
+      if (C.compact) { $("hdr").style.top = "226px"; }
+
+      const tp = $("top-pill");
+      tp.textContent = C.topPill;
+      tp.className = C.pillStyle || "gold";
+      fit(tp, 720, 21, 15);
+
+      const ss = $("score-strip");
+      ss.textContent = C.scoreStrip;
+      fit(ss, 730, 20, 14);
+
+      const dock = $("dock");
+      if (C.isMvp) dock.classList.add("mvp");
+      const badge = $("badge");
+      badge.className = C.isMvp ? "mvp" : (C.mode === "bowl" ? "bowl" : "bat");
+      $("badge-txt").textContent = C.badge;
+      $("role-lbl").textContent = C.roleLabel || "";
+
+      const pn = $("pname");
+      pn.textContent = C.playerName;
+      fit(pn, 704, 52, 30);
+
+      const tiles = $("tiles");
+      if (C.mode === "allrounder") {
+        [
+          { cls: "bat", tag: "BAT", meta: C.batSr, big: C.batHeadline, sub: C.batArSub },
+          { cls: "bowl", tag: "BOWL", meta: C.bowlEcon, big: C.bowlHeadline, sub: C.bowlArSub },
+        ].forEach((item) => {
+          const t = el("div", "ar-tile anim-tile" + (item.cls === "bowl" ? " bowl" : ""));
+          const top = el("div", "ar-top");
+          top.appendChild(el("div", "ar-tag " + item.cls, esc(item.tag)));
+          top.appendChild(el("div", "ar-meta", esc(item.meta || "")));
+          t.appendChild(top);
+          const big = el("div", "ar-big", esc(item.big));
+          t.appendChild(big);
+          const sub = el("div", "ar-sub", esc(item.sub));
+          t.appendChild(sub);
+          tiles.appendChild(t);
+          fit(big, 310, 42, 24);
+          fit(sub, 310, 15, 12);
+        });
+      } else {
+        const isBowl = C.mode === "bowl";
+        const heroW = isBowl ? 304 : 264;
+        const ht = el("div", "hero-tile anim-tile");
+        ht.style.width = heroW + "px";
+        const hb = el("div", "hero-big", esc(isBowl ? C.bowlHeadline : C.batHeadline));
+        ht.appendChild(hb);
+        ht.appendChild(el("div", "hero-lbl", isBowl ? "OV  -  M  -  R  -  W" : "RUNS (BALLS)"));
+        tiles.appendChild(ht);
+        fit(hb, heroW - 28, isBowl ? 42 : 50, 26);
+
+        const chips = isBowl ? C.bowlChips : C.batChips;
+        (chips || []).forEach((ch) => {
+          const ct = el("div", "chip-tile anim-tile");
+          const cv = el("div", "chip-val", esc(ch.value));
+          ct.appendChild(cv);
+          ct.appendChild(el("div", "chip-lbl", esc(ch.label)));
+          tiles.appendChild(ct);
+          fit(cv, 110, 38, 22);
+        });
+      }
+
+      const dockShift = C.compact ? 22 : 0;
+      const targetBottom = 1418 + dockShift;
+      dock.style.top = Math.round(targetBottom - dock.offsetHeight) + "px";
+      $("foot").innerHTML = esc(C.handle) + " &nbsp;•&nbsp; " + esc(C.website);
+      $("foot").style.top = (1436 + dockShift) + "px";
+
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#bglayer", { scale: 1.0 }, { scale: 1.036, duration: D, ease: "none" }, 0);
+      tl.fromTo("#crests", { opacity: 0, scale: 0.78 }, { opacity: 1, scale: 1, duration: 0.36, ease: "back.out(1.6)" }, 0.0);
+      tl.fromTo("#top-pill", { opacity: 0, y: -14 }, { opacity: 1, y: 0, duration: 0.32, ease: "power3.out" }, 0.08);
+      tl.fromTo("#score-strip", { opacity: 0, y: -10 }, { opacity: 1, y: 0, duration: 0.30, ease: "power3.out" }, 0.16);
+      tl.fromTo("#dock", { opacity: 0, y: 36 }, { opacity: 1, y: 0, duration: 0.42, ease: "power3.out" }, 0.18);
+      tl.fromTo(".anim-tile", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.34, stagger: 0.07, ease: "power3.out" }, 0.34);
+      tl.to("#shine", { x: 460, duration: 0.65, ease: "power2.inOut" }, 0.85);
+      tl.fromTo("#foot", { opacity: 0 }, { opacity: 1, duration: 0.32, ease: "power2.out" }, 0.55);
+      finish(tl, D);
+    </script>
+  </body>
+</html>

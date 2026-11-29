@@ -13,11 +13,27 @@ function el(tag, cls, html) {
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
-// shrink font-size until the element's natural width fits maxW
+// shrink font-size until the element's natural text width fits maxW
+// (temporarily sets width:max-content + flex:none so block/flex containers don't inflate scrollWidth)
 function fit(node, maxW, start, min) {
   let s = start;
+  const prevW = node.style.width;
+  const prevMinW = node.style.minWidth;
+  const prevMaxW = node.style.maxWidth;
+  const prevFlex = node.style.flex;
+  const prevDisp = node.style.display;
+  if (getComputedStyle(node).display === "inline") node.style.display = "inline-block";
+  node.style.width = "max-content";
+  node.style.minWidth = "0";
+  node.style.maxWidth = "none";
+  node.style.flex = "none";
   node.style.fontSize = s + "px";
   while (node.scrollWidth > maxW && s > min) { s -= 2; node.style.fontSize = s + "px"; }
+  node.style.width = prevW;
+  node.style.minWidth = prevMinW;
+  node.style.maxWidth = prevMaxW;
+  node.style.flex = prevFlex;
+  node.style.display = prevDisp;
   return s;
 }
 function crestImgs(list, h) {

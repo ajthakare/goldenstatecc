@@ -165,6 +165,13 @@ render:
   card_reveal_delay_sec: 0.8
   card_slide_sec: 0.32
   export_cover_jpg: true
+  # No-Video Matchday Recap Reel ('gscc-highlights recap'):
+  # recap_bg_mode: 'fullbleed' (#1 default, smart face-aware reframing) | 'blur-bg' (#2 DSLR bokeh) | 'cutout' (#3 3D studio)
+  recap_bg_mode: fullbleed
+  recap_mvp_sec: 5.0
+  recap_performer_sec: 4.0
+  recap_scorecard_sec: 5.5
+  recap_export_slides: false
   hq_clip_fetch: true
   hq_max_height: 1440
   sharpen_amount: 0.42

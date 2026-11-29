@@ -251,14 +251,17 @@ def _render_still_segment(
     duration_sec: float,
     out_mp4: Path,
     config: ClubConfig,
+    *,
+    fade_in: bool = True,
 ) -> Path:
     if out_mp4.exists() and out_mp4.stat().st_size > 20_000:
         return out_mp4
 
-    fade_in = min(0.18, duration_sec * 0.2)
-    fade_out = min(0.22, duration_sec * 0.25)
-    fade_out_st = max(0.0, duration_sec - fade_out)
-    vf = f"fade=t=in:st=0:d={fade_in:.2f},fade=t=out:st={fade_out_st:.2f}:d={fade_out:.2f},fps={config.fps},format=yuv420p"
+    fi_d = min(0.18, duration_sec * 0.2)
+    fo_d = min(0.22, duration_sec * 0.25)
+    fade_out_st = max(0.0, duration_sec - fo_d)
+    fades = ([f"fade=t=in:st=0:d={fi_d:.2f}"] if fade_in else []) + [f"fade=t=out:st={fade_out_st:.2f}:d={fo_d:.2f}"]
+    vf = ",".join([*fades, f"fps={config.fps}", "format=yuv420p"])
 
     base_inputs = [
         ffmpeg,
@@ -1628,3 +1631,246 @@ def render_potm_reel(
         )
 
     return final_out, cover_path, player_name, summary_label
+
+
+def render_recap_reel(
+    mi: MatchInfo,
+    performers: Sequence[Any],
+    match_dir: Path,
+    config: ClubConfig,
+    output_path: Path | None = None,
+    *,
+    bg_mode: str | None = None,
+    music_choice: str | None = None,
+    export_slides: bool | None = None,
+    no_cache: bool = False,
+) -> tuple[Path, Path, list[Path]]:
+    """Render a No-Video Matchday Recap Reel (`<slug>_recap_reel.mp4` + Cover JPG + optional Slide JPGs).
+
+    Slide 1: Match Result + Score Strip + MVP / Player of the Match Hero (also Cover JPG)
+    Slide 2..N: One full-screen slide per additional Top Performer
+    Final Slide: Symmetric 540px-centered Full-Time Scorecard & Sponsor CTA
+    """
+    from gscc_highlights.recap import (
+        VALID_BG_MODES,
+        RecapPerformer,
+        build_recap_player_card_data,
+        build_recap_scorecard_data,
+        prepare_recap_photo_layer,
+        render_recap_player_png,
+        render_recap_scorecard_png,
+    )
+    import json
+    from PIL import Image
+
+    if not performers:
+        raise ValueError("At least 1 performer (MVP) is required to render a Matchday Recap Reel.")
+
+    perf_list: list[RecapPerformer] = list(performers)
+    perf_list[0].is_mvp = True
+
+    eff_bg_mode = (bg_mode or config.recap_bg_mode or "fullbleed").strip().lower()
+    if eff_bg_mode not in VALID_BG_MODES:
+        raise ValueError(f"Unsupported --bg-mode '{eff_bg_mode}'. Choose from: {', '.join(VALID_BG_MODES)}.")
+
+    want_slides = config.recap_export_slides if export_slides is None else bool(export_slides)
+
+    ffmpeg, _ = get_ffmpeg_paths()
+    match_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = match_dir / "rendered_clips"
+    overlay_dir = match_dir / "overlays"
+    hf_dir = match_dir / "hyperframes"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+
+    hf_env = hf_cards.get_runtime(config)
+    hf_tag = f"hf-{hf_cards.template_fingerprint()}" if hf_env else "pillow"
+    squad_tname = "" if mi.is_derby else mi.gscc_team
+    sq_key = config.squad_key(squad_tname) or "club"
+    sp_fp = _sponsor_fingerprint(config)
+
+    final_out = output_path or (config.output_root / f"{mi.slug}_recap_reel.mp4")
+    final_out.parent.mkdir(parents=True, exist_ok=True)
+    base_stem = final_out.stem[:-5] if final_out.stem.endswith("_reel") else final_out.stem
+
+    segment_paths: list[Path] = []
+    sfx_events: list[tuple[float, str]] = []
+    exported_slides: list[Path] = []
+    timeline_cursor = 0.0
+    mvp_raw_hf: Path | None = None
+    mvp_static_png: Path | None = None
+    total_p = len(perf_list)
+
+    for idx, perf in enumerate(perf_list):
+        p_mode = (perf.bg_mode or eff_bg_mode).strip().lower()
+        if p_mode not in VALID_BG_MODES:
+            p_mode = eff_bg_mode
+        dur = config.recap_mvp_sec if idx == 0 else config.recap_performer_sec
+        photo_p = Path(perf.photo_path).expanduser().resolve() if perf.photo_path else None
+        if photo_p and not photo_p.exists():
+            raise FileNotFoundError(f"Performer photo not found for '{perf.name}': {photo_p}")
+        photo_sig = f"{photo_p}:{photo_p.stat().st_mtime_ns}" if photo_p else "no_photo"
+
+        skey = _hash_dict(
+            OVERLAY_SCHEMA_VERSION,
+            "recap_player",
+            idx,
+            total_p,
+            perf.name,
+            perf.summary_line,
+            p_mode,
+            photo_sig,
+            mi.title,
+            mi.result_text,
+            [(i.batting_team, i.runs, i.wickets, i.overs_text) for i in mi.innings],
+            sq_key,
+            dur,
+            hf_tag,
+        )
+
+        # Prepare Smart Face-Aware 1080x1920 background layer once per slide
+        bg_jpg = overlay_dir / f"recap_bg_{idx + 1:02d}_{skey}.jpg"
+        prepared_tuple: tuple[Any, bool] | None = None
+        compact_flag = False
+        meta_json = overlay_dir / f"recap_bg_{idx + 1:02d}_{skey}.json"
+        if not bg_jpg.exists() or not meta_json.exists() or no_cache:
+            rgba_bg, compact_flag = prepare_recap_photo_layer(
+                photo_p, mi, config, bg_mode=p_mode, bg_stat=perf.bg_stat_str
+            )
+            rgba_bg.convert("RGB").save(bg_jpg, quality=94)
+            meta_json.write_text(json.dumps({"compact": compact_flag}), encoding="utf-8")
+            prepared_tuple = (rgba_bg, compact_flag)
+        else:
+            compact_flag = bool(json.loads(meta_json.read_text(encoding="utf-8")).get("compact", False))
+
+        seg_mp4 = cache_dir / f"recap_slide_{idx + 1:02d}_{skey}.mp4"
+        raw_hf: Path | None = None
+        built_mp4: Path | None = None
+        if no_cache:
+            seg_mp4.unlink(missing_ok=True)
+
+        if hf_env:
+            try:
+                cdata = build_recap_player_card_data(
+                    mi,
+                    config,
+                    perf,
+                    bg_jpg,
+                    slide_idx=idx,
+                    total_player_slides=total_p,
+                    compact_chrome=compact_flag,
+                )
+                raw_hf = hf_cards.render_card("recap_player", cdata, dur, hf_dir, hf_env, skey)
+                built_mp4 = _finalize_card_segment(ffmpeg, raw_hf, seg_mp4, dur, config, fade_in=(idx > 0))
+                if idx == 0:
+                    mvp_raw_hf = raw_hf
+            except Exception as exc:
+                print(f"  [hyperframes] recap slide {idx + 1} failed ({str(exc)[:180]}) -> static Pillow slide")
+                built_mp4 = None
+
+        slide_png = overlay_dir / f"recap_full_{idx + 1:02d}_{skey}.png"
+        if built_mp4 is None or want_slides or idx == 0:
+            if not slide_png.exists() or no_cache:
+                render_recap_player_png(
+                    mi,
+                    config,
+                    perf,
+                    slide_png,
+                    slide_idx=idx,
+                    total_player_slides=total_p,
+                    bg_mode=p_mode,
+                    prepared_bg=prepared_tuple,
+                )
+            if idx == 0:
+                mvp_static_png = slide_png
+
+        if built_mp4 is None:
+            built_mp4 = _render_still_segment(ffmpeg, slide_png, dur, seg_mp4, config, fade_in=(idx > 0))
+
+        if want_slides:
+            tag_slug = "mvp" if idx == 0 else _slugify_token(perf.name)
+            slide_out = final_out.with_name(f"{base_stem}_slide_{idx + 1:02d}_{tag_slug}.jpg")
+            if raw_hf is not None and raw_hf.exists():
+                _extract_cover_from_video(ffmpeg, raw_hf, max(0.0, dur - 0.35), slide_out)
+            if not slide_out.exists():
+                Image.open(slide_png).convert("RGB").save(slide_out, quality=93)
+            exported_slides.append(slide_out)
+
+        if idx > 0:
+            sfx_events.append((max(0.0, timeline_cursor - 0.08), "card_whoosh"))
+        segment_paths.append(built_mp4)
+        timeline_cursor += probe_video(built_mp4).duration_sec
+
+    # Final Slide: Symmetric 540px-Centered Full-Time Scorecard & Sponsor CTA
+    sc_dur = config.recap_scorecard_sec
+    sc_key = _hash_dict(
+        OVERLAY_SCHEMA_VERSION,
+        "recap_scorecard",
+        mi.title,
+        mi.result_text,
+        [(i.batting_team, i.runs, i.wickets, i.overs_text) for i in mi.innings],
+        [(p.name, p.scorecard_stat_pair()) for p in perf_list[:4]],
+        sq_key,
+        sp_fp,
+        sc_dur,
+        hf_tag,
+    )
+    sc_seg = cache_dir / f"recap_scorecard_{sc_key}.mp4"
+    if no_cache:
+        sc_seg.unlink(missing_ok=True)
+    sc_mp4: Path | None = None
+    sc_raw_hf: Path | None = None
+    if hf_env:
+        try:
+            sc_data = build_recap_scorecard_data(mi, config, perf_list)
+            sc_raw_hf = hf_cards.render_card("recap_scorecard", sc_data, sc_dur, hf_dir, hf_env, sc_key)
+            sc_mp4 = _finalize_card_segment(ffmpeg, sc_raw_hf, sc_seg, sc_dur, config, fade_in=True)
+        except Exception as exc:
+            print(f"  [hyperframes] recap scorecard failed ({str(exc)[:180]}) -> static Pillow scorecard")
+            sc_mp4 = None
+
+    sc_png = overlay_dir / f"recap_scorecard_{sc_key}.png"
+    if sc_mp4 is None or want_slides:
+        if not sc_png.exists() or no_cache:
+            render_recap_scorecard_png(mi, config, perf_list, sc_png)
+    if sc_mp4 is None:
+        sc_mp4 = _render_still_segment(ffmpeg, sc_png, sc_dur, sc_seg, config, fade_in=True)
+
+    if want_slides:
+        sc_slide_out = final_out.with_name(f"{base_stem}_slide_{total_p + 1:02d}_scorecard.jpg")
+        if sc_raw_hf is not None and sc_raw_hf.exists():
+            _extract_cover_from_video(ffmpeg, sc_raw_hf, max(0.0, sc_dur - 0.35), sc_slide_out)
+        if not sc_slide_out.exists():
+            Image.open(sc_png).convert("RGB").save(sc_slide_out, quality=93)
+        exported_slides.append(sc_slide_out)
+
+    sfx_events.append((max(0.0, timeline_cursor - 0.08), "card_whoosh"))
+    segment_paths.append(sc_mp4)
+
+    concat_list = cache_dir / f"concat_recap_{_slugify_token(mi.slug)}.txt"
+    concat_list.write_text("\n".join(f"file '{p.resolve().as_posix()}'" for p in segment_paths) + "\n", encoding="utf-8")
+    concat_mp4 = cache_dir / f"concat_recap_{_slugify_token(mi.slug)}_no_music.mp4"
+    subprocess.run(
+        [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", "-movflags", "+faststart", str(concat_mp4)],
+        check=True,
+    )
+
+    music_track = music_choice if music_choice is not None else config.default_music
+    _mix_broadcast_audio(
+        ffmpeg,
+        concat_mp4,
+        resolve_music_path(music_track, config),
+        final_out,
+        config,
+        sfx_events=sfx_events,
+        sfx_dir=cache_dir / "sfx",
+    )
+
+    cover_path = _cover_path_for_output(final_out)
+    exported_cov = None
+    if mvp_raw_hf is not None and mvp_raw_hf.exists():
+        exported_cov = _extract_cover_from_video(ffmpeg, mvp_raw_hf, max(0.0, config.recap_mvp_sec - 0.40), cover_path)
+    if exported_cov is None and mvp_static_png is not None and mvp_static_png.exists():
+        Image.open(mvp_static_png).convert("RGB").save(cover_path, quality=93)
+
+    return final_out, cover_path, exported_slides

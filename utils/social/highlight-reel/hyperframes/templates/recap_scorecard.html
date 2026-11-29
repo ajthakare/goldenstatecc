@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en" data-resolution="portrait">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <script src="assets/gsap.min.js"></script>
+    <style>
+/*__COMMON_CSS__*/
+      /* Symmetric 540px Header + 540px Cards Stack (x=150..930, width=780px -> BIG readable typography filling the full safe stage!) */
+      #top-stack { position: absolute; left: 150px; top: 224px; width: 780px; display: flex; flex-direction: column; align-items: center; }
+      #top-stack > * { flex: none; }
+      #o-crests { height: 88px; }
+      #o-pill { margin-top: 14px; }
+      #o-head { margin-top: 16px; font-weight: 900; letter-spacing: -0.01em; white-space: nowrap; text-align: center; line-height: 1.05; }
+      #o-ctx { margin-top: 8px; font-weight: 700; color: rgba(250, 247, 242, 0.94); white-space: nowrap; }
+      #o-meta { margin-top: 6px; font-weight: 600; color: var(--muted-text); white-space: nowrap; }
+
+      #stack { position: absolute; left: 150px; top: 536px; width: 780px; display: flex; flex-direction: column; align-items: stretch; }
+      #stack > * { flex: none; }
+
+      /* Spacious Scoreboard (152px per team row, 37px team names, 68px scores!) */
+      #o-board { width: 780px; overflow: hidden; border-radius: 24px; }
+      .orow { height: 152px; position: relative; display: flex; align-items: center; padding: 0 28px 0 26px; gap: 20px; }
+      .orow + .orow { border-top: 1px solid rgba(201, 162, 39, 0.28); }
+      .orow .winbar { position: absolute; left: 0; top: 16px; bottom: 16px; width: 9px; border-radius: 0 4px 4px 0; }
+      .orow .crest { width: 78px; height: 78px; display: flex; align-items: center; justify-content: center; flex: none; }
+      .orow .crest img { max-width: 78px; max-height: 78px; }
+      .orow .nm { flex: 1; min-width: 0; font-weight: 800; white-space: nowrap; }
+      .orow .win { font-size: 17px; font-weight: 900; letter-spacing: 0.18em; margin-top: 8px; }
+      .orow .sc { text-align: right; flex: none; font-variant-numeric: tabular-nums; }
+      .orow .sc .big { font-size: 68px; font-weight: 900; line-height: 1; }
+      .orow .sc .sub { font-size: 20px; font-weight: 700; color: var(--muted-text); margin-top: 8px; white-space: nowrap; }
+
+      /* High-Visibility GSCC Standouts (118px per row -> HUGE 38px Player Names + 2-line Right Stat Stack!) */
+      #o-stand-h { margin-top: 24px; padding-left: 4px; font-size: 20px; font-weight: 900; letter-spacing: 0.24em; color: var(--gold-soft); }
+      #o-stand { margin-top: 12px; width: 780px; overflow: hidden; border-radius: 24px; }
+      .srow { height: 118px; display: flex; align-items: center; padding: 0 26px 0 24px; gap: 18px; }
+      .srow + .srow { border-top: 1px solid rgba(201, 162, 39, 0.22); }
+      .srow .tag { width: 96px; height: 40px; font-size: 18px; flex: none; }
+      .srow .tag-mvp { background: linear-gradient(180deg, var(--gold-soft), var(--gold-accent)); color: #14100e; }
+      .srow .nm { flex: 1; min-width: 0; font-size: 38px; font-weight: 800; color: var(--pure-white); white-space: nowrap; letter-spacing: -0.01em; }
+      .srow .st-wrap { flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; text-align: right; font-variant-numeric: tabular-nums; }
+      .srow .st-big { font-size: 35px; font-weight: 900; color: var(--gold-soft); line-height: 1.08; white-space: nowrap; }
+      .srow .st-sub { font-size: 18px; font-weight: 700; color: var(--muted-text); margin-top: 6px; white-space: nowrap; }
+
+      /* Auto-compact when 4 standouts are passed so everything still stays inside y <= 1452 */
+      #stack.dense-4 .orow { height: 134px; }
+      #stack.dense-4 .orow .sc .big { font-size: 62px; }
+      #stack.dense-4 #o-stand-h { margin-top: 18px; }
+      #stack.dense-4 .srow { height: 94px; }
+      #stack.dense-4 #o-sponsor { margin-top: 18px; }
+
+      #o-sponsor { margin-top: 24px; width: 780px; }
+      .gold-strip {
+        width: 780px; border-radius: 20px; padding: 14px 20px; background: rgba(22, 18, 17, 0.95);
+        border: 1.5px solid rgba(212, 175, 55, 0.65);
+      }
+      .gold-strip .gk { font-size: 16px; font-weight: 800; letter-spacing: 0.16em; color: var(--gold-soft); margin-bottom: 10px; }
+      .gold-row { display: flex; gap: 12px; }
+      .gold-item {
+        flex: 1; min-width: 0; height: 56px; border-radius: 12px; padding: 0 12px; display: flex; align-items: center; gap: 10px;
+        background: rgba(34, 28, 25, 0.92); border: 1px solid rgba(201, 162, 39, 0.35);
+      }
+      .gold-item .glp { height: 40px; min-width: 68px; max-width: 104px; padding: 4px 8px; border-radius: 8px; background: rgba(250, 247, 242, 0.96); display: flex; align-items: center; justify-content: center; flex: none; }
+      .gold-item .glp img { max-height: 32px; max-width: 88px; object-fit: contain; }
+      .gold-item .gnm { font-size: 20px; font-weight: 700; color: var(--pure-white); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      #foot { position: absolute; left: 150px; width: 780px; text-align: center; top: 1424px; font-size: 22px; font-weight: 700; color: var(--gold-soft); }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-width="1080" data-height="1920">
+      <div id="bgbase" class="layer bg-outro clip" data-start="0" data-duration="__DURATION__" data-track-index="0"></div>
+      <img id="wm" class="watermark clip" data-start="0" data-duration="__DURATION__" data-track-index="1" alt="" />
+      <div id="top-stack" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="2">
+        <div id="o-crests"></div>
+        <div id="o-pill"><span class="pill-gold" id="o-pilltxt"></span></div>
+        <div id="o-head"></div>
+        <div id="o-ctx"></div>
+        <div id="o-meta"></div>
+      </div>
+      <div id="stack" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="3">
+        <div id="o-board" class="panel"></div>
+        <div id="o-stand-h">GSCC STANDOUTS</div>
+        <div id="o-stand" class="panel"></div>
+        <div id="o-sponsor"></div>
+      </div>
+      <div id="foot" class="foot clip" data-start="0" data-duration="__DURATION__" data-track-index="4"></div>
+    </div>
+    <script>
+/*__CARD_DATA__*/
+/*__COMMON_JS__*/
+      const D = C.duration;
+      if (C.watermark) { $("wm").src = C.watermark; } else { $("wm").style.display = "none"; }
+
+      $("o-crests").appendChild(crestImgs(C.crests, 88));
+      const pillEl = $("o-pilltxt");
+      pillEl.textContent = C.status || "FULL TIME";
+      if (C.isLoss) pillEl.className = "pill-fight";
+
+      const head = $("o-head");
+      head.textContent = C.headline;
+      fit(head, 770, 68, 38);
+
+      const ctx = $("o-ctx");
+      if (C.context) { ctx.textContent = C.context; fit(ctx, 770, 25, 18); } else ctx.style.display = "none";
+
+      const meta = $("o-meta");
+      if (C.meta) { meta.textContent = C.meta; fit(meta, 760, 20, 15); } else meta.style.display = "none";
+
+      const topStack = $("top-stack");
+      const stack = $("stack");
+      const dense4 = (C.standouts && C.standouts.length >= 4);
+      if (dense4) stack.classList.add("dense-4");
+      stack.style.top = Math.round(topStack.offsetTop + topStack.offsetHeight + (dense4 ? 18 : 22)) + "px";
+
+      const board = $("o-board");
+      if (C.innings && C.innings.length) {
+        C.innings.forEach((inn) => {
+          const row = el("div", "orow");
+          if (inn.winner) {
+            const wb = el("div", "winbar"); wb.style.background = inn.gscc ? "var(--gold-soft)" : "var(--crimson-signal)";
+            row.appendChild(wb);
+          }
+          const crest = el("div", "crest");
+          if (inn.logo) { const im = el("img"); im.src = inn.logo; crest.appendChild(im); }
+          else {
+            const mSz = (inn.initials && inn.initials.length >= 3) ? 22 : 26;
+            const m = monogram(inn.initials, dense4 ? 72 : 78, mSz);
+            if (inn.gscc) m.style.background = "var(--maroon-dark)";
+            crest.appendChild(m);
+          }
+          row.appendChild(crest);
+          const nmWrap = el("div", "nm");
+          const nm = el("div", "", esc(inn.team));
+          const tmMax = dense4 ? 34 : 37;
+          nm.style.cssText = "font-size:" + tmMax + "px;font-weight:800;white-space:nowrap;color:" + (inn.gscc ? "var(--gold-soft)" : "var(--pure-white)");
+          nmWrap.appendChild(nm);
+          if (inn.winner) {
+            const w = el("div", "win", "WINNER");
+            w.style.color = inn.gscc ? "var(--squad-accent)" : "var(--crimson-signal)";
+            nmWrap.appendChild(w);
+          }
+          row.appendChild(nmWrap);
+          const sc = el("div", "sc");
+          const big = el("div", "big", esc(inn.score));
+          big.style.color = inn.gscc ? "var(--gold-soft)" : "var(--pure-white)";
+          sc.appendChild(big);
+          sc.appendChild(el("div", "sub", esc(inn.sub)));
+          row.appendChild(sc);
+          board.appendChild(row);
+          const availW = Math.max(160, 780 - 54 - 78 - 40 - sc.offsetWidth - 16);
+          fit(nm, availW, tmMax, 22);
+        });
+      } else {
+        board.style.display = "none";
+      }
+
+      const stand = $("o-stand");
+      if (C.standouts && C.standouts.length) {
+        C.standouts.slice(0, 4).forEach((s) => {
+          const row = el("div", "srow");
+          const tcls = s.role === "BOWL" ? "tag-bowl" : (s.role === "MVP" ? "tag-mvp" : "tag-bat");
+          row.appendChild(el("div", "tag " + tcls, esc(s.role)));
+          const nm = el("div", "nm", esc(s.name));
+          row.appendChild(nm);
+
+          const stWrap = el("div", "st-wrap");
+          const stBig = el("div", "st-big", esc(s.stat || ""));
+          stWrap.appendChild(stBig);
+          if (s.sub) {
+            const stSub = el("div", "st-sub", esc(s.sub));
+            stWrap.appendChild(stSub);
+          }
+          row.appendChild(stWrap);
+          stand.appendChild(row);
+
+          fit(stBig, 290, dense4 ? 31 : 35, 22);
+          if (stWrap.children.length > 1) fit(stWrap.children[1], 290, dense4 ? 17 : 18, 13);
+          const stW = stWrap.offsetWidth + 20;
+          fit(nm, Math.max(190, 780 - 50 - 96 - 18 - stW), dense4 ? 34 : 38, 25);
+        });
+      } else {
+        $("o-stand-h").style.display = "none";
+        stand.style.display = "none";
+      }
+
+      const spWrap = $("o-sponsor");
+      if (C.platinum && (C.platinum.name || C.platinum.logo)) {
+        const box = el("div", "sp-box platinum");
+        if (C.platinum.logo) {
+          const lp = el("div", "sp-logo-pill");
+          const im = el("img"); im.src = C.platinum.logo; lp.appendChild(im);
+          box.appendChild(lp);
+        }
+        const cp = el("div", "sp-copy");
+        cp.appendChild(el("div", "sp-kicker", "MATCH HIGHLIGHTS PRESENTED BY"));
+        const extra = C.platinum.handle ? ("  •  " + C.platinum.handle) : (C.platinum.subtitle ? ("  •  " + C.platinum.subtitle) : "");
+        const pnm = el("div", "sp-name", esc((C.platinum.name || "Official Partner") + extra));
+        cp.appendChild(pnm);
+        box.appendChild(cp);
+        spWrap.appendChild(box);
+        fit(pnm, Math.max(240, cp.clientWidth - 8), 24, 17);
+      } else if (C.gold && C.gold.length) {
+        const strip = el("div", "gold-strip");
+        strip.appendChild(el("div", "gk", "OFFICIAL GOLD PARTNERS"));
+        const gr = el("div", "gold-row");
+        C.gold.slice(0, 3).forEach((g) => {
+          const item = el("div", "gold-item");
+          if (g.logo) {
+            const lp = el("div", "glp"); const im = el("img"); im.src = g.logo; lp.appendChild(im); item.appendChild(lp);
+          }
+          item.appendChild(el("div", "gnm", esc(g.name || g.handle || "Partner")));
+          gr.appendChild(item);
+        });
+        strip.appendChild(gr);
+        spWrap.appendChild(strip);
+      } else if (C.sponsorCta && C.sponsorCta.enabled) {
+        const box = el("div", "sp-box");
+        box.style.padding = "16px 24px";
+        box.appendChild(el("div", "sp-cta-badge", esc(C.sponsorCta.badge || "SPONSORSHIPS OPEN")));
+        const cp = el("div", "sp-copy");
+        const nm = el("div", "sp-name", esc(C.sponsorCta.headline || "Partner with GSCC in 2027!"));
+        nm.style.marginTop = "0";
+        nm.style.fontSize = "24px";
+        cp.appendChild(nm);
+        if (C.sponsorCta.subtext) {
+          const sub = el("div", "", esc(C.sponsorCta.subtext));
+          sub.style.cssText = "font-size:17px;font-weight:600;color:var(--gold-soft);margin-top:4px;white-space:nowrap";
+          cp.appendChild(sub);
+        }
+        box.appendChild(cp);
+        spWrap.appendChild(box);
+        const subAvail = Math.max(240, cp.clientWidth - 8);
+        fit(nm, subAvail, 24, 17);
+        if (cp.children.length > 1) fit(cp.children[1], subAvail, 17, 13);
+      } else {
+        spWrap.style.display = "none";
+      }
+
+      $("foot").innerHTML = "FOLLOW " + esc(C.handle) + " &nbsp;•&nbsp; " + esc(C.website);
+      const stackBottom = stack.offsetTop + stack.offsetHeight;
+      $("foot").style.top = Math.min(1452, Math.max(1412, Math.round(stackBottom + 22))) + "px";
+
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#o-crests", { opacity: 0, scale: 0.78 }, { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(1.6)" }, 0.0);
+      tl.fromTo("#o-pill", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.3, ease: "power3.out" }, 0.12);
+      tl.fromTo("#o-head", { opacity: 0, scale: 0.86 }, { opacity: 1, scale: 1, duration: 0.42, ease: "back.out(1.5)" }, 0.24);
+      tl.fromTo("#o-ctx", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.3, ease: "power3.out" }, 0.40);
+      tl.fromTo("#o-meta", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.28, ease: "power3.out" }, 0.48);
+      tl.fromTo("#o-board", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.44, ease: "power3.out" }, 0.56);
+      tl.fromTo("#o-stand-h", { opacity: 0 }, { opacity: 1, duration: 0.26, ease: "power2.out" }, 0.74);
+      tl.fromTo("#o-stand", { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 0.42, ease: "power3.out" }, 0.80);
+      tl.fromTo("#o-sponsor", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.38, ease: "power3.out" }, 0.98);
+      tl.fromTo("#foot", { opacity: 0 }, { opacity: 1, duration: 0.34, ease: "power2.out" }, 1.12);
+      finish(tl, D);
+    </script>
+  </body>
+</html>

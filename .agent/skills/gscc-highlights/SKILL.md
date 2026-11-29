@@ -1,6 +1,6 @@
 ---
 name: gscc-highlights
-description: Create a 1-4 minute 9:16 Instagram Highlights Reel for any Golden State Cricket Club match (Bulls, Tigers, ThunderCats, Bears) using the local zero-quota Python + FFmpeg + Apple Vision OCR CLI in utils/social/highlight-reel. Activate whenever the user asks to generate cricket highlights, make a GSCC Instagram reel, or tweak/re-render an existing match reel.
+description: Create a 1-4 minute 9:16 Instagram Highlights Reel (with video) OR a 15-24s No-Video Matchday Recap Reel (`gscc-highlights recap`, using player photos + NCCA/manual stats) for any Golden State Cricket Club match (Bulls, Tigers, ThunderCats, Bears) using the local zero-quota Python + FFmpeg + Apple Vision CLI in utils/social/highlight-reel. Activate whenever the user asks to generate cricket highlights, make a GSCC Instagram reel (with or without video), or tweak/re-render an existing match reel.
 ---
 
 # GSCC Cricket Highlights Workflow (Zero-Quota Local Pipeline)
@@ -89,6 +89,26 @@ Run:
 - Per-clip caching ensures tweaked re-renders only re-encode changed clips (~3–5s each) and music swaps take ~2–3s.
 - Enforces `<= 178.0s` default hard cap (Instagram Reels 3:00 limit; intra-club GSCC derbies allow up to `240.0s`; override via `--max-duration`), `1080×1920` (9:16), Instagram Reels Safe Zones (`y=220..1480`, `x<=910`), and unified GSCC branding (`@goldenstate_cc`).
 - Report clickable `file://` links to both the output `.mp4` and `_cover.jpg`, plus duration, resolution, bitrate/size, and framing mode.
+
+### 5. No-Video Matchday Recap Reel (`gscc-highlights recap`) — When There Is NO YouTube Stream!
+Whenever a match has **no YouTube video** (user shares player photos + either an NCCA scorecard or manual batting/bowling stats), run `gscc-highlights recap`:
+- **Slide Flow:** Slide 1 = **MVP / Player of the Match** (also exported as `<slug>_recap_cover.jpg`) → Slide 2..N = **one dedicated full-screen slide per additional Top Performer** → Final Slide = **Symmetric `540px`-centered Full-Time Scorecard & Sponsor CTA** (`~16–22s`, `-14 LUFS` beat + `card_whoosh` SFX + `<slug>_recap_caption.txt`; pass `--slides` if the user also wants standalone Carousel Slide JPGs).
+- **3 Configurable Photo Background Modes (`--bg-mode` / `render.recap_bg_mode`):**
+  1. `fullbleed` (**#1 Default**): Keeps the original outdoor background sharp with automatic **4-Step Smart Face-Aware Reframing** (Apple Vision `VNDetectFaceRectanglesRequest` + hair-crown mask + seamless mirror-blurred sky/ground extension) so headers and stat docks NEVER collide with a player's forehead/eyes even on tight close-ups, selfies, or `16:9` horizontal photos.
+  2. `blur-bg` (**#2 Option**): DSLR `f/1.4` Portrait Bokeh + subtle squad color wash on the outdoor background while keeping the player + bat razor-sharp.
+  3. `cutout` (**#3 Option**): 3D Studio Cutout over a directional GSCC/Squad stadium spotlight + faint crest watermark + hollow-stroke stat typography. (Per-player overrides can also be appended inside `--performer "... | blur-bg"`.)
+- **Example Command:**
+  ```bash
+  ~/.local/bin/uv --directory utils/social/highlight-reel run gscc-highlights recap \
+    --gscc-team "GSCC Tigers" --opponent "All Stars Lions & Cubs" \
+    --result "GSCC Tigers won by 3 Wickets" \
+    --innings "All Stars Lions & Cubs: 145/10 (19.2)" --innings "GSCC Tigers: 146/7 (19.0)" \
+    --mvp "Rohit Verma | 50 (30) 4x4, 3x6 | 4-1-30-4 | /path/mvp.jpg" \
+    --performer "Ritesh Agrawal | 50 (31) 4x4, 3x6 | /path/p2.jpg" \
+    --performer "Vinay Raghavan | 4-1-37-4 | /path/p3.jpg" \
+    --bg-mode fullbleed --music default_hype_beat.wav
+  ```
+  *(Or pass `--ncca-excel <file.xlsx>` / `--ncca-json <path>` + `--mvp-photo <img.jpg>` + `--performer-photo "Name=/path/img.jpg"` to auto-extract all stats and scorecard totals!)*
 
 ## v4 notes (cards, captions, Selection v2)
 - Intro / innings break / full-time cards are animated HyperFrames templates (`utils/social/highlight-reel/hyperframes/templates/`) when `render.card_engine: hyperframes` (default); they auto-fall back to static Pillow cards if Node 22 / Chrome can't be set up. First run downloads a portable Node 22 + headless Chrome into `/var/tmp/gscc-hyperframes-<uid>` (one-time); the three cards add ~1.5-2.5 min to a fresh render and are cached afterwards.

@@ -27,7 +27,15 @@ from gscc_highlights.ncca_parser import (
     load_ncca_source,
 )
 from gscc_highlights.preview import generate_preview_sheet
-from gscc_highlights.renderer import render_blitz_reel, render_potm_reel, render_reel
+from gscc_highlights.recap import (
+    VALID_BG_MODES,
+    RecapPerformer,
+    extract_recap_performers_from_ncca,
+    parse_innings_spec,
+    parse_performer_spec,
+    write_recap_caption,
+)
+from gscc_highlights.renderer import render_blitz_reel, render_potm_reel, render_recap_reel, render_reel
 from gscc_highlights.selector import (
     effective_max_duration_sec,
     enforce_budget_on_clips,
@@ -770,6 +778,166 @@ def _cmd_potm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_recap(args: argparse.Namespace) -> int:
+    """Render a No-Video Matchday Recap Reel from NCCA scorecard and/or manual performer stats + photos."""
+    cfg = load_config(args.config)
+
+    # 1) Load base MatchInfo & BallEvents from existing match_dir, NCCA source, or pure manual CLI flags
+    mi: MatchInfo | None = None
+    events: list[BallEvent] = []
+
+    if args.match_dir:
+        m_dir_cand = _resolve_match_dir(args.match_dir, cfg)
+        if (m_dir_cand / "clips.json").exists():
+            mi = ProjectManifest.load(m_dir_cand / "clips.json").match_info
+        if (m_dir_cand / "ncca_match.json").exists() and not any((args.ncca, args.ncca_excel, args.ncca_file, args.ncca_json)):
+            mi_j, events = load_ncca_source(
+                ncca_url=None, ncca_file=None, ncca_excel=None, ncca_json=str(m_dir_cand / "ncca_match.json"), config=cfg
+            )
+            if mi is None:
+                mi = mi_j
+
+    if any((args.ncca, args.ncca_excel, args.ncca_file, args.ncca_json)):
+        mi_src, events = load_ncca_source(
+            ncca_url=args.ncca,
+            ncca_file=args.ncca_file,
+            ncca_excel=args.ncca_excel,
+            ncca_json=args.ncca_json,
+            config=cfg,
+        )
+        mi = mi_src
+
+    if mi is None:
+        gscc_tm = args.gscc_team or "GSCC"
+        opp_tm = args.opponent or "Opponent"
+        title_str = args.title or (f"{gscc_tm} vs {opp_tm}" if args.opponent else gscc_tm)
+        mi = MatchInfo(
+            slug=_slugify(title_str),
+            title=title_str,
+            gscc_team=gscc_tm,
+            opponent_team=args.opponent or "",
+            is_derby=bool(args.opponent and cfg.is_gscc_team(gscc_tm) and cfg.is_gscc_team(args.opponent)),
+        )
+
+    # Apply explicit metadata overrides
+    if args.gscc_team:
+        mi.gscc_team = args.gscc_team
+    if args.opponent:
+        mi.opponent_team = args.opponent
+    if args.title:
+        mi.title = args.title
+        mi.slug = _slugify(args.title)
+    elif not mi.slug or mi.slug == "gscc_match":
+        mi.slug = _slugify(mi.title or f"{mi.gscc_team}_recap")
+    if args.result:
+        mi.result_text = args.result
+    if args.series:
+        mi.series = args.series
+    if args.date:
+        mi.date = args.date
+    if args.venue:
+        mi.venue = args.venue
+    if args.innings:
+        mi.innings = [parse_innings_spec(spec, idx + 1, cfg) for idx, spec in enumerate(args.innings)]
+
+    # 2) Build ordered RecapPerformer list: Slide 1 = MVP, Slide 2..N = Other Top Performers
+    photo_map: dict[str, Path] = {}
+    for kv in args.performer_photo or []:
+        if "=" not in kv:
+            raise ValueError(f"--performer-photo '{kv}' must be 'Player Name=/path/to/photo.jpg'")
+        k_nm, v_ph = kv.split("=", 1)
+        photo_map[k_nm.strip()] = Path(v_ph.strip()).expanduser().resolve()
+
+    mvp_photo_p = Path(args.mvp_photo).expanduser().resolve() if args.mvp_photo else None
+
+    performers: list[RecapPerformer] = []
+    if args.mvp or args.performer:
+        # Explicit CLI performer specs (can still auto-enrich missing stats from NCCA if available!)
+        ncca_pool = (
+            extract_recap_performers_from_ncca(mi, events, cfg, photo_map=photo_map, max_others=10)
+            if (events or mi.top_performers)
+            else []
+        )
+
+        def _enrich_from_pool(p: RecapPerformer) -> RecapPerformer:
+            pl = p.name.lower()
+            match_p = next((np_i for np_i in ncca_pool if np_i.name.lower() == pl or pl in np_i.name.lower() or np_i.name.lower() in pl), None)
+            if match_p is not None and not p.has_batting and not p.has_bowling:
+                p.bat_runs, p.bat_balls, p.bat_not_out = match_p.bat_runs, match_p.bat_balls, match_p.bat_not_out
+                p.bat_fours, p.bat_sixes = match_p.bat_fours, match_p.bat_sixes
+                p.bowl_overs, p.bowl_maidens = match_p.bowl_overs, match_p.bowl_maidens
+                p.bowl_runs, p.bowl_wickets = match_p.bowl_runs, match_p.bowl_wickets
+            if p.photo_path is None:
+                for k_nm, ph_p in photo_map.items():
+                    if k_nm.lower() in pl or pl in k_nm.lower():
+                        p.photo_path = ph_p
+                        break
+            return p
+
+        if args.mvp:
+            mvp_p = _enrich_from_pool(parse_performer_spec(args.mvp, is_mvp=True))
+            if mvp_photo_p is not None:
+                mvp_p.photo_path = mvp_photo_p
+            performers.append(mvp_p)
+        elif ncca_pool:
+            ncca_pool[0].is_mvp = True
+            if mvp_photo_p is not None:
+                ncca_pool[0].photo_path = mvp_photo_p
+            performers.append(ncca_pool[0])
+
+        for p_spec in args.performer or []:
+            op = _enrich_from_pool(parse_performer_spec(p_spec, is_mvp=(len(performers) == 0)))
+            performers.append(op)
+    else:
+        performers = extract_recap_performers_from_ncca(
+            mi,
+            events,
+            cfg,
+            mvp_photo=mvp_photo_p,
+            photo_map=photo_map,
+            max_others=args.max_performers - 1,
+        )
+
+    if not performers:
+        raise SystemExit("No performers found. Pass --mvp 'Name | 50 (30) 4x4, 3x6 | /path/photo.jpg' or an NCCA scorecard.")
+
+    performers[0].is_mvp = True
+    if not mi.player_of_match:
+        mi.player_of_match = performers[0].name
+
+    work_dir = _resolve_match_dir(args.match_dir, cfg) if args.match_dir else (cfg.workspace_root / f"{mi.slug}_recap")
+    out_path = _guarded_output(args.output, cfg)
+
+    eff_bg = (args.bg_mode or cfg.recap_bg_mode).lower()
+    console.print(
+        f"[bold]Rendering No-Video Matchday Recap Reel ({len(performers)} performer slide(s) + Scorecard, bg-mode={eff_bg})...[/bold]"
+    )
+    mp4, cov, slides = render_recap_reel(
+        mi,
+        performers,
+        work_dir,
+        cfg,
+        output_path=out_path,
+        bg_mode=args.bg_mode,
+        music_choice=args.music,
+        export_slides=True if args.slides else None,
+        no_cache=args.no_cache,
+    )
+    probed = probe_video(mp4)
+    cap_path = write_recap_caption(mi, performers, cfg, mp4)
+    console.print(
+        f"\n[bold green]Matchday Recap Reel ready![/bold green] {mp4}\n"
+        f"  Resolution: {probed.width}x{probed.height} @ {probed.fps:.0f}fps\n"
+        f"  Duration:   {probed.duration_sec:.1f}s\n"
+        f"  MVP:        {performers[0].name} ({performers[0].summary_line})\n"
+        f"  Cover JPG:  {cov}\n"
+        f"  Caption:    {cap_path}"
+    )
+    if slides:
+        console.print(f"  Slides ({len(slides)}): {', '.join(str(s.name) for s in slides)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="gscc-highlights",
@@ -883,6 +1051,59 @@ def build_parser() -> argparse.ArgumentParser:
     sp_potm.add_argument("--no-cache", action="store_true", help="Ignore cached segments")
     sp_potm.add_argument("--hq", action=argparse.BooleanOptionalAction, default=True, help="Enable 1080p/1440p HQ clip fetch")
     sp_potm.set_defaults(func=_cmd_potm)
+
+    sp_recap = sub.add_parser(
+        "recap",
+        help="Render a No-Video Matchday Recap Reel (MVP + 1 slide per Top Performer + Scorecard) from photos & stats/NCCA",
+    )
+    sp_recap.add_argument("--match-dir", default=None, help="Optional existing workspace slug/dir to reuse NCCA/match metadata")
+    sp_recap.add_argument("--ncca", default=None, help="Optional live NCCA match URL")
+    sp_recap.add_argument("--ncca-excel", default=None, help="Optional NCCA Export Excel (.xlsx) scorecard")
+    sp_recap.add_argument("--ncca-file", default=None, help="Optional browser-saved NCCA HTML file")
+    sp_recap.add_argument("--ncca-json", default=None, help="Optional structured NCCA JSON file")
+    sp_recap.add_argument("--gscc-team", default=None, help="GSCC squad name (e.g. 'GSCC Tigers', 'GSCC Bulls', 'GSCC ThunderCats', 'GSCC Bears')")
+    sp_recap.add_argument("--opponent", default=None, help="Opponent team name")
+    sp_recap.add_argument("--title", default=None, help="Override match title")
+    sp_recap.add_argument("--result", default=None, help="Match result (e.g. 'GSCC Tigers won by 3 Wickets')")
+    sp_recap.add_argument("--series", default=None, help="Series / division label")
+    sp_recap.add_argument("--date", default=None, help="Match date label")
+    sp_recap.add_argument("--venue", default=None, help="Match venue label")
+    sp_recap.add_argument(
+        "--innings",
+        action="append",
+        default=None,
+        help="Repeatable manual innings score (e.g. 'All Stars Lions & Cubs: 145/10 (19.2)')",
+    )
+    sp_recap.add_argument(
+        "--mvp",
+        default=None,
+        help="Slide 1 MVP spec: 'Name | 50 (30) 4x4, 3x6 | 4-1-30-4 | /path/photo.jpg [| fullbleed|blur-bg|cutout]'",
+    )
+    sp_recap.add_argument("--mvp-photo", default=None, help="Photo path for Slide 1 MVP (when auto-loading MVP from NCCA)")
+    sp_recap.add_argument(
+        "--performer",
+        action="append",
+        default=None,
+        help="Repeatable Top Performer slide spec: 'Name | stats | /optional/photo.jpg [| fullbleed|blur-bg|cutout]'",
+    )
+    sp_recap.add_argument(
+        "--performer-photo",
+        action="append",
+        default=None,
+        help="Repeatable 'Player Name=/path/to/photo.jpg' mapping when auto-extracting performers from NCCA",
+    )
+    sp_recap.add_argument("--max-performers", type=int, default=3, help="Max total performer slides including MVP when auto-extracting (default: 3)")
+    sp_recap.add_argument(
+        "--bg-mode",
+        choices=list(VALID_BG_MODES),
+        default=None,
+        help="Photo background treatment: 'fullbleed' (#1 default, smart face-aware), 'blur-bg' (#2 DSLR bokeh), or 'cutout' (#3 3D studio)",
+    )
+    sp_recap.add_argument("--music", default=None, help="Music track name, custom file path, or 'none' (default: default_hype_beat.wav)")
+    sp_recap.add_argument("--slides", action="store_true", help="Also export individual swipeable Carousel Slide JPGs alongside the Reel MP4")
+    sp_recap.add_argument("--output", default=None, help="Custom output MP4 path")
+    sp_recap.add_argument("--no-cache", action="store_true", help="Ignore cached recap segments and re-render fresh")
+    sp_recap.set_defaults(func=_cmd_recap)
 
     sp_run = sub.add_parser("run", help="One-command prepare + render end-to-end")
     _add_ingest_args(sp_run)

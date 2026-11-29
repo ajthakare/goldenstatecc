@@ -10,10 +10,11 @@ Supports all four GSCC squads (**GSCC Tigers**, **GSCC Bulls**, **GSCC ThunderCa
 
 ## Table of Contents
 
-- [Key Capabilities (`v6` Broadcast Suite)](#key-capabilities-v6-broadcast-suite)
+- [Key Capabilities (`v6.1` Broadcast Suite)](#key-capabilities-v61-broadcast-suite)
 - [System Architecture](#system-architecture)
 - [Prerequisites & One-Time Setup (macOS)](#prerequisites--one-time-setup-macos)
 - [How to Run: AI Chat vs. Terminal CLI](#how-to-run-ai-chat-vs-terminal-cli)
+- [No-Video Matchday Recap Reel (`gscc-highlights recap`)](#no-video-matchday-recap-reel-gscc-highlights-recap)
 - [NCCA Scorecard Sources (Browser Automation + Fallback)](#ncca-scorecard-sources-browser-automation--fallback)
 - [CLI Reference](#cli-reference)
 - [Configuration & Customization (`config/club.yaml`)](#configuration--customization-configclubyaml)
@@ -25,13 +26,14 @@ Supports all four GSCC squads (**GSCC Tigers**, **GSCC Bulls**, **GSCC ThunderCa
 
 ---
 
-## Key Capabilities (`v6` Broadcast Suite)
+## Key Capabilities (`v6.1` Broadcast Suite)
 
 | Feature | How It Works |
 |---|---|
 | **99% Local (0 Video AI Tokens)** | Downloads streams, auto-locates the CricClubs scorebox, scans 2–3.5 hr footage locally with keyframe-only FFmpeg + native macOS Apple Vision OCR, and renders with VideoToolbox hardware acceleration. |
+| **No-Video Matchday Recap Reel (`recap`)** | When there is **no YouTube livestream**, builds a `16–22s` animated `1080×1920` Instagram Reel (`Slide 1: MVP` → `1 dedicated slide per Top Performer` → `Full-Time Scorecard & Sponsor CTA`) from player photos + NCCA scorecard or manual stats. Includes **4-Step Smart Face-Aware Reframing** (Apple Vision face + hair-crown mask + mirror-blurred edge extension so headers/docks never cover faces even on tight close-ups, selfies, or `16:9` photos), 3 configurable photo modes (`fullbleed` default, `blur-bg`, `cutout`), symmetric `780px` typography (`52px` player headers, `38px` scorecard names), Cover JPG, Caption, and optional `--slides` Carousel JPGs. |
 | **Matchday Pack: Full Reel, `30s` Blitz & POTM Photo Reel (`v6`)** | `render` produces the Full Reel (`≤ 178s`) by default; pass `--pack` (or run `blitz` / `potm --photo <path>`) to also generate a `25–35s` Top-5 Explore Blitz reel and a Player of the Match spotlight reel with an animated HyperFrames player-photo hero card (`potm.html`) + matching `1:1` player-photo Cover JPG! |
-| **Full-Screen `19.5:9` Safe Inset & Squad Sub-Brand Glow (`v6`)** | `96px` horizontal safe margin (`safe_left_x: 96`) prevents full-screen `19.5:9` phone bezels on Instagram Reels from clipping left gold card borders; upper headers/crests (`y < 960`) center on `540px` (`x=96..984`) while lower scoreboards/cards (`x=96..908`) dodge IG's right-rail buttons. Each squad gets an 80% GSCC Maroon/Gold + 20% signature accent glow & faint `4.5%` crest watermark (Tigers Amber, Bulls Crimson, ThunderCats Violet, Bears Forest). |
+| **Full-Screen `19.5:9` Safe Inset & Pure Squad Sub-Brand Accents (`v6.1`)** | `96px` horizontal safe margin (`safe_left_x: 96`) prevents full-screen `19.5:9` phone bezels on Instagram Reels from clipping left gold card borders; upper headers/crests (`y < 960`) center on `540px` (`x=96..984`) while lower scoreboards/cards (`x=96..908`) dodge IG's right-rail buttons. Each squad gets an 80% GSCC Maroon/Gold + 20% pure unblended signature accent across live Top Bar stripe/halo, 16:9 video frame rim, backdrop floodlights, `7.5%` lower crest watermark, lower card rim, and progress bar/playhead (Tigers Amber `#F59E0B`, Bulls Crimson `#EF4444`, ThunderCats Violet `#C084FC`, Bears Forest `#4ADE80`). |
 | **Sponsor Slots, Interim Sponsor CTA & Pride-in-Defeat (`v6`)** | Built-in `sponsors.platinum` / `sponsors.gold` tiers across Intro, Innings Break, Outro & Caption, plus a 1-line `sponsor_cta` toggle (`"SPONSORSHIPS OPEN • Partner with GSCC"`) until sponsors sign. On tough losses, `"Pride in Defeat"` framing leads with GSCC's top standout performer above the honest scoreboard. |
 | **Dynamic Broadcast Badges** | Automatically upgrades standard pills for big moments: `BOWLED!`, `CAUGHT & BOWLED`, `STUMPED!`, `RUN OUT!`, `3RD WICKET!`, `4TH WICKET!`, `HAT-TRICK!`, `ALL OUT!`, `BACK-TO-BACK 6!`, and `3 SIXES IN A ROW!`. |
 | **Selection v2 (`≤ 178s` / `≤ 240s` Derby)** | Aligns all candidates before budgeting (missing/bulk-jump balls never waste slots); keeps 100% when everything fits; gently trims routine fours (`≥ 4.2s`) and sixes (`≥ 4.8s`) first when slightly over cap (`≤ 18s`); otherwise ranks by cricket drama (`wicket == six` at `80` base + set batters, partnerships broken, multi-wicket overs, hauls, back-to-back boundaries, death overs), protects must-keep anchors, enforces `≥ 30%` innings time & `≥ 25%` wickets floors, never caps bowler wickets, shares batting slots across teammates, and keeps dropped clips as `cut_for_budget` for instant `--enable` or `reselect`. |
@@ -71,10 +73,10 @@ flowchart TB
         FS --> VERIFY --> TWEAK
     end
 
-    subgraph RENDER["Phase 3: Cached v5 9:16 Broadcast Render — gscc-highlights render (0 AI Tokens)"]
+    subgraph RENDER["Phase 3: Cached v6.1 9:16 Broadcast Render — gscc-highlights render (0 AI Tokens)"]
         direction LR
-        OVL["8. v5 Overlays & HyperFrames<br/>overlays.py, hf_cards.py<br/>2.4s Intro/Break/Outro (Safe Axis) +<br/>Brand Backdrop + Gold Chase Pill"]
-        ENC["9. Two-Tier Cached HQ Encode<br/>renderer.py (hq_clips + rendered_clips)<br/>Index-free raw HQ cache + SHA-256 v5.0<br/>1440p fetch + 0.8s slide-in + 0.25s dips"]
+        OVL["8. v6.1 Overlays & HyperFrames<br/>overlays.py, hf_cards.py<br/>2.4s Intro/Break/Outro + Squad Accents +<br/>96px Safe Inset + Gold Chase Pill"]
+        ENC["9. Two-Tier Cached HQ Encode<br/>renderer.py (hq_clips + rendered_clips)<br/>Index-free raw HQ cache + SHA-256 v6.1<br/>1440p fetch + 0.8s slide-in + 0.25s dips"]
         MIX["10. Audio Master, SFX & Cover<br/>audio.py, renderer.py, captions.py<br/>250s beat + card_whoosh SFX + ducking<br/>-14 LUFS + 1:1 Cover JPG + Caption"]
         OUT(["Final Reel, Cover & Caption<br/>output/&lt;slug&gt;_reel.mp4 (<= 178s)<br/>_cover.jpg (1:1) + _caption.txt"])
         OVL --> ENC --> MIX --> OUT
@@ -105,7 +107,7 @@ flowchart TB
 | **6. Initial Lag Estimate** | `clip_refiner.py`, `preview.py` | Local 1fps diff + `>300Hz` cheer + 2fps motion burst (0 tokens) | Rough `[start_sec, end_sec]` + `clips.json` (incl. `cut_for_budget` reasons) + `preview_sheet.jpg` |
 | **7. Action Filmstrips** | `filmstrip.py` | Local OpenCV + Pillow (0 tokens) | 16-frame pitch-focused JPEGs (`70s` wicket lookback / `32s` boundary lookback) in `filmstrips/` |
 | **8. Visual Delivery Pinpointing** | AI Agent (via `SKILL.md`) or Human | ~15–25 small JPEGs (`< 0.5%` video quota; 0 CLI) | Visually verified bowler run-up → ball release → shot/wicket → umpire signal locked via `tweak --trim` |
-| **9. Cached `v5` Broadcast Render** | `hf_cards.py`, `overlays.py`, `framing.py`, `captions.py`, `renderer.py` | Local HyperFrames + Pillow + FFmpeg VideoToolbox (0 tokens) | `2.4s` HyperFrames Intro/Break/Outro on unified safe axis, brand backdrop, gold chase pill, 250s beat + transition SFX, `-14 LUFS` ducked mix, 1:1 Cover JPG → `utils/social/output/<slug>_reel.mp4`, `_cover.jpg`, `_caption.txt` |
+| **9. Cached `v6.1` Broadcast Render** | `hf_cards.py`, `overlays.py`, `framing.py`, `captions.py`, `renderer.py` | Local HyperFrames + Pillow + FFmpeg VideoToolbox (0 tokens) | `2.4s` HyperFrames Intro/Break/Outro with `96px` full-screen safe inset & pure squad accents, brand backdrop, gold chase pill, 250s beat + transition SFX, `-14 LUFS` ducked mix, 1:1 Cover JPG → `utils/social/output/<slug>_reel.mp4`, `_cover.jpg`, `_caption.txt` |
 
 ---
 
@@ -196,6 +198,46 @@ To generate an immediate rough-draft Reel without manual filmstrip review:
 
 ---
 
+## No-Video Matchday Recap Reel (`gscc-highlights recap`)
+
+When a GSCC match has **no YouTube livestream**, use `gscc-highlights recap` to turn player photos + match stats (or an NCCA scorecard) into a `16–22s` animated `1080×1920` Instagram Reel (plus `1:1` Cover JPG, Instagram Caption, and optional `--slides` Carousel JPGs):
+
+- **Slide Flow:** Slide 1 = **MVP / Player of the Match** (also exported as `<slug>_recap_cover.jpg`) → Slide 2..N = **one dedicated full-screen slide per Top Performer** → Final Slide = **Symmetric `540px`-centered Full-Time Scorecard & Sponsor CTA** (with large `38px` ExtraBold player names, two-line right-aligned stat stacks, and automatic 4-standout layout support).
+- **3 Configurable Photo Background Modes (`--bg-mode` / `render.recap_bg_mode`):**
+  1. `fullbleed` (**#1 Default**): Preserves the original outdoor ground background sharply with **4-Step Smart Face-Aware Reframing** (native Apple Vision face detection + foreground hair-crown mask + seamless mirror-blurred sky/ground extension) so headers and stat docks never collide with a player's face even on close-ups, selfies, or `16:9` horizontal photos.
+  2. `blur-bg` (**#2 Option**): DSLR `f/1.4` Portrait Bokeh + subtle squad color wash on the outdoor background while keeping the player and bat sharp.
+  3. `cutout` (**#3 Option**): 3D Studio Cutout over a directional GSCC/Squad stadium spotlight + faint crest watermark + hollow-stroke stat typography.
+- **Per-player overrides:** Append `| fullbleed`, `| blur-bg`, or `| cutout` inside any `--mvp` / `--performer` spec if you ever want a specific slide to use a different mode.
+
+```bash
+cd utils/social/highlight-reel
+
+# Manual stats + player photos (works with batting, bowling O-M-R-W, or all-rounders)
+~/.local/bin/uv run gscc-highlights recap \
+  --gscc-team "GSCC Tigers" \
+  --opponent "All Stars Lions & Cubs" \
+  --result "GSCC Tigers won by 3 Wickets" \
+  --series "2026 Winter T20 WB-D2" --date "Nov 15, 2026" --venue "Ortega Park" \
+  --innings "All Stars Lions & Cubs: 145/10 (19.2)" \
+  --innings "GSCC Tigers: 146/7 (19.0)" \
+  --mvp "Shraddhan Jain | 50 (30) 4x4, 3x6 | 4 - 1 - 30 - 4 | /path/to/mvp.jpg" \
+  --performer "Ritesh Agrawal | 50 (31) 4x4, 3x6 | /path/to/p2.jpg" \
+  --performer "Vinay Raghavan | 4 - 1 - 37 - 4 | /path/to/p3.jpg" \
+  --bg-mode fullbleed \
+  --music default_hype_beat.wav \
+  --slides
+
+# Or auto-populate scores & top performers directly from an NCCA scorecard:
+~/.local/bin/uv run gscc-highlights recap \
+  --ncca-excel ~/Downloads/match_export.xlsx \
+  --mvp-photo /path/to/mvp.jpg \
+  --performer-photo "Ritesh Agrawal=/path/to/p2.jpg" \
+  --performer-photo "Vinay Raghavan=/path/to/p3.jpg" \
+  --bg-mode fullbleed
+```
+
+---
+
 ## NCCA Scorecard Sources (Browser Automation + Fallback)
 
 `nccacricket.org` is a client-rendered Next.js app (and occasionally serves a Cloudflare verification gate to automated HTTP/headless clients). The pipeline handles this across 5 tiers:
@@ -228,6 +270,7 @@ Run commands from `utils/social/highlight-reel/` with `uv run gscc-highlights <s
 | `render` | Composites and encodes `utils/social/output/<slug>_reel.mp4` (`1080×1920`, `30fps`, `≤ 178s` / `≤ 240s` derby, `-14 LUFS`), `<slug>_cover.jpg`, and `<slug>_caption.txt` (pass `--pack` + `--potm-photo` to also emit Blitz + POTM reels). |
 | `blitz` | Renders a punchy `~25–35s` Top-5 Explore Blitz reel (`<slug>_blitz_30s_reel.mp4` + cover + caption) from cached `clips.json` (`0` extra OCR). |
 | `potm` | Renders a Player of the Match spotlight reel (`<slug>_potm_<player>_reel.mp4`) featuring `--photo <path>` on an animated HyperFrames hero card (`potm.html`) + matching `1:1` player-photo Cover JPG + caption. |
+| `recap` | **No-Video Matchday Recap Reel (`16–22s`)**: When a match has no YouTube stream, builds an animated `1080×1920` reel from player photos + NCCA scorecard or manual stats (`Slide 1: MVP` → `1 Slide per Top Performer` → `Centered Scorecard & Sponsor CTA`), with Smart Face-Aware Reframing (`--bg-mode fullbleed|blur-bg|cutout`), Cover JPG, Caption, and optional `--slides` Carousel JPGs. |
 | `caption` | (Re)writes `utils/social/output/<slug>_caption.txt` (result, scores, standouts, full-match link, hashtags) without re-rendering video. |
 | `consolidate` | Merges any stray `workspace/` or `output/` folders into the single canonical `utils/social/workspace/` and `utils/social/output/` (dry-run by default; pass `--apply` to move). |
 | `run` | Convenience command combining `prepare` and `render` back-to-back. |
@@ -306,6 +349,24 @@ Run commands from `utils/social/highlight-reel/` with `uv run gscc-highlights <s
 | `--no-cache` | `false` | Ignore `rendered_clips/` cache and re-encode every clip fresh. |
 | `--cleanup` | `false` | Delete downloaded `source_part_*.mp4` files after verifying the output MP4. |
 
+### `recap` Flags (No-Video Matchday Recap Reel)
+
+| Flag | Default / Type | Description |
+|---|---|---|
+| `--mvp SPEC` | Repeatable/Single | MVP spec: `"Name \| 50 (30) 4x4, 3x6 \| 4-1-30-4 \| /path/photo.jpg [\| bg_mode]"` (batting, bowling `O-M-R-W` or `W/R (ov)`, or both). |
+| `--performer SPEC` | Repeatable | Additional top-performer slide(s) in the same pipe-delimited format as `--mvp`. |
+| `--ncca-excel / --ncca-file / --ncca-json / --ncca` | Optional | Auto-extract match metadata, innings totals, MVP, and top performers directly from an NCCA scorecard. |
+| `--mvp-photo PATH` | Optional | Attach/override photo for the NCCA-extracted MVP slide. |
+| `--performer-photo "Name=PATH"` | Repeatable | Attach/override photo(s) for NCCA-extracted top performers by name. |
+| `--gscc-team / --opponent / --title / --result` | Optional | Match identity and result headline (e.g., `"GSCC Tigers won by 3 Wickets"`). |
+| `--innings TEXT` | Repeatable | Scoreboard innings row(s), e.g. `"All Stars Lions & Cubs: 145/10 (19.2)"` and `"GSCC Tigers: 146/7 (19.0)"`. |
+| `--series / --date / --venue` | Optional | Optional match metadata displayed on the Final Scorecard slide and Instagram caption. |
+| `--bg-mode` | `fullbleed` | Photo background style: `fullbleed` (#1 default, Smart Face-Aware Reframing), `blur-bg` (#2 DSLR bokeh), or `cutout` (#3 3D studio spotlight). |
+| `--slides` | `false` | Also export standalone `1080×1920` JPEG Carousel Slides (`*_slide_01_mvp.jpg` … `*_slide_NN_scorecard.jpg`) alongside the MP4, Cover JPG, and Caption. |
+| `--music CHOICE` | From `club.yaml` | Track in `assets/music/`, custom audio file path, or `none`. |
+| `--output PATH` | `output/<slug>_recap_reel.mp4` | Output MP4 path (`_cover.jpg`, `_caption.txt`, and optional `_slide_*.jpg` are written beside it). |
+| `--no-cache` | `false` | Force fresh background preparation and HyperFrames slide re-render. |
+
 ---
 
 ## Configuration & Customization (`config/club.yaml`)
@@ -379,6 +440,11 @@ render:
   sharpen_amount: 0.42
   video_bitrate: "8M"
   crf: 18
+  recap_bg_mode: "fullbleed"       # No-video recap default: fullbleed | blur-bg | cutout
+  recap_mvp_sec: 5.0               # Slide 1 (MVP) hold duration
+  recap_performer_sec: 4.0         # Each additional top performer slide duration
+  recap_scorecard_sec: 5.5         # Final Scorecard & Sponsor CTA slide duration
+  recap_export_slides: false       # Set true (or pass --slides) to also export standalone Carousel JPGs
 ```
 
 - **Custom Music:** Drop any `.mp3`, `.wav`, or `.m4a` file into `assets/music/`. It automatically appears in `gscc-highlights music` and interactive prompts.
@@ -402,7 +468,7 @@ utils/social/workspace/<match_slug>/
 ├── filmstrips/                # 16-frame full-frame action JPEGs (clip_XX.jpg, zoom strips)
 ├── hyperframes/               # Cached rendered HyperFrames intro / innings break / outro cards
 ├── hq_clips/                  # Index-independent cached raw 1440p/1080p slices (never re-downloaded on reorder/drop)
-├── overlays/                  # Cached v5 Pillow RGBA PNG layers & static brand backdrop
+├── overlays/                  # Cached v6.1 Pillow RGBA PNG layers & static brand backdrop
 └── rendered_clips/            # SHA-256 cached 9:16 segment MP4s + synthesized SFX (instant tweaks & ~2s music swaps)
 
 utils/social/output/
@@ -477,15 +543,16 @@ utils/social/highlight-reel/
 │   │   └── gscc_bears.png          # GSCC Bears crest (512px)
 │   └── music/README.txt            # Drop-in folder for custom tracks (default beat auto-generated)
 ├── hyperframes/
-│   ├── templates/                  # Animated HTML/CSS/GSAP intro, innings break & full-time cards
+│   ├── templates/                  # Animated HTML/CSS/GSAP intro, break, outro, POTM & no-video recap cards
 │   └── assets/                     # Bundled GSAP + Inter-Variable.woff2 for offline HyperFrames renders
-├── src/gscc_highlights/       # Core pipeline modules
-└── tests/                     # Automated pytest suite (49 tests)
+├── src/gscc_highlights/       # Core pipeline modules (incl. recap.py Smart Face-Aware Photo Engine)
+└── tests/                     # Automated pytest suite (53 tests)
 ```
 
 ### Module Map (`src/gscc_highlights/`)
 
-- **`cli.py`**: Argument parser and subcommand orchestration (`prepare`, `filmstrips`, `tweak`, `reselect`, `framing`, `render`, `caption`, `consolidate`, `run`, `music`).
+- **`cli.py`**: Argument parser and subcommand orchestration (`prepare`, `filmstrips`, `tweak`, `reselect`, `framing`, `render`, `blitz`, `potm`, `recap`, `caption`, `consolidate`, `run`, `music`).
+- **`recap.py`**: No-Video Matchday Recap engine — flexible batting (`50 (30) 4x4, 3x6`) & bowling (`4-1-30-4` / `4/30 (4 ov)`) stat parsers, NCCA top-performer extractor, Apple Vision face + hair-crown anatomy detector (`VNDetectFaceRectanglesRequest` + `VNGenerateForegroundInstanceMaskRequest`), 4-Step Smart Face-Aware Reframing (`fullbleed`, `blur-bg`, `cutout`, plus no-photo fallback), HyperFrames card-data builders & Pillow fallback renderers (`recap_player`, `recap_scorecard`), and recap Instagram caption writer.
 - **`config.py`**: Root discovery, typed `ClubConfig` loader for `config/club.yaml`, safe `is_gscc_team()` matching (`GSB`/`GST`/`GSTC`/`GSBR`), and `squad_logo_path()` crest resolution.
 - **`paths.py`**: Single-workspace / single-output path guards (`utils/social/workspace/` & `utils/social/output/`), stray-folder warnings, and `consolidate` migration helper.
 - **`models.py`**: Dataclasses (`VideoPart`, `InningsSummary`, `BallEvent`, `HighlightCandidate`, `TickerReading`, `ClipSpec`, `MatchInfo`, `ProjectManifest`) and backward-compatible JSON serialization for `clips.json`.
@@ -500,9 +567,9 @@ utils/social/highlight-reel/
 - **`framing.py`**: Per-match motion-profile framing detector (`framing.json` + `framing_preview.jpg`) selecting the tallest safe video band (`608`–`800px`) and horizontal crop centre, plus shared `Layout` geometry.
 - **`hf_cards.py`**: Zero-setup HyperFrames runtime manager (`/var/tmp/gscc-hyperframes-<uid>` with portable Node 22 + headless Chrome, telemetry disabled) rendering animated intro, innings break, and full-time cards with automatic Pillow fallback.
 - **`captions.py`**: Auto-generates Instagram `<slug>_caption.txt` (result, scores, standouts, clean YouTube full-match link, hashtags) after every render or via `gscc-highlights caption`.
-- **`overlays.py`**: `v5` `1080×1920` Pillow renderer using bundled `Inter Variable` + club/squad crests, clean brand clip backdrop (`decor=False`), solid gold/crimson chase pill, de-duplicated `60px` hero names, match-context footer, thin progress bar with notch-positioned active-innings labels + `N / TOTAL` counter, cricket-native `ALL OUT` / `batting_code` helpers, and static fallback Intro / Innings Break / Full-Time cards aligned on the unified IG safe-zone axis.
+- **`overlays.py`**: `v6.1` `1080×1920` Pillow renderer using bundled `Inter Variable` + club/squad crests, `96px` full-screen `19.5:9` safe inset, pure unblended per-squad accents (Top Bar stripe/halo, 16:9 frame rim, floodlights, `7.5%` lower crest watermark, lower card rim, progress bar/playhead), solid gold/crimson chase pill, de-duplicated `60px` hero names, match-context footer, cricket-native `ALL OUT` / `batting_code` helpers, and static fallback Intro / Innings Break / Full-Time / POTM cards.
 - **`audio.py`**: NumPy + `wave` `250s` 124 BPM royalty-free hype beat synthesizer, subtle `card_whoosh` transition SFX generator, `assets/music/` scanner, and music-first prompt.
-- **`renderer.py`**: Two-tier caching (`hq_clips/` index-independent raw HQ slices + `rendered_clips/` SHA-256 `OVERLAY_SCHEMA_VERSION = "v5.0"` segments), direct-start `2.4s` HyperFrames animated cards with 1:1 peak-brightness cover extraction & Pillow fallback, smart framing (`framing.py`), static brand backdrop, `flags=lanczos` + luma micro-sharpening (`CRF 18` / `8M`), `0.8s` delayed cubic ease-out lower-card slide-in, `0.25s` card transitions & `0.18s` clip audio micro-fades, `h264_videotoolbox` with `libx264` fallback, unified Selection v2 budget enforcement (`≤ 178s` / `≤ 240s` derby), and two-stage `-14 LUFS` / `-1.5 dBTP` broadcast audio mastering with sidechain ducking & transition SFX.
+- **`renderer.py`**: Two-tier caching (`hq_clips/` index-independent raw HQ slices + `rendered_clips/` SHA-256 `OVERLAY_SCHEMA_VERSION = "v6.1"` segments), direct-start `2.4s` HyperFrames animated cards (`intro`, `break`, `outro`, `potm`, `recap_player`, `recap_scorecard`) with 1:1 peak-brightness cover extraction & Pillow fallback, `render_recap_reel()` for no-video photo recaps, smart framing (`framing.py`), static squad-accented brand backdrop, `flags=lanczos` + luma micro-sharpening (`CRF 18` / `8M`), `0.8s` delayed cubic ease-out lower-card slide-in, `0.25s` card transitions & `0.18s` clip audio micro-fades, `h264_videotoolbox` with `libx264` fallback, unified Selection v2 budget enforcement (`≤ 178s` / `≤ 240s` derby), and two-stage `-14 LUFS` / `-1.5 dBTP` broadcast audio mastering with sidechain ducking & transition SFX.
 
 ### Critical Engineering Invariants (For Contributors & AI Agents)
 
@@ -540,13 +607,14 @@ Other v3 behaviours: generic series labels such as bare `NCCA` are hidden; the i
 
 ---
 
-## v4–v6: HyperFrames Cards, Matchday Pack, Full-Screen Safe Inset & Sponsorships
+## v4–v6.1: HyperFrames Cards, Matchday Pack, No-Video Recap, Pure Squad Accents & Sponsorships
 
 | Feature | Details |
 |---|---|
+| **No-Video Matchday Recap (`recap`, `v6.1`)** | When no YouTube stream exists, `gscc-highlights recap` builds an animated `16–22s` `1080×1920` reel (`Slide 1: MVP` → `1 slide per Top Performer` → `Centered Scorecard & Sponsor CTA`) from player photos + NCCA/manual stats, using **4-Step Smart Face-Aware Reframing** across 3 configurable photo modes (`fullbleed` #1 default, `blur-bg` #2 DSLR bokeh, `cutout` #3 3D studio spotlight), high-legibility `38px` scorecard player names, `1:1` Cover JPG, Caption, and optional `--slides` Carousel JPGs. |
 | **Matchday Pack: `blitz` & `potm --photo` (`v6`)** | Alongside the default Full Reel (`≤ 178s`), `gscc-highlights blitz <slug>` outputs a `~30s` Top-5 Explore Blitz reel, and `gscc-highlights potm <slug> --photo <path>` (or `render --pack --potm-photo <path>`) builds a Player of the Match spotlight reel featuring the player's photo + match stats on an animated HyperFrames `potm.html` hero card exported 1:1 as `<slug>_potm_<player>_cover.jpg`. |
 | **Full-screen `19.5:9` safe inset + `540px` upper centering (`v6`)** | `safe_left_x: 96` insets all cards away from the `~80–96px` side crop on taller `19.5:9` full-screen phones. Upper headers/crests (`y < 960`) sit dead-center on `540px` (`x=96..984`), while lower cards/scoreboards (`x=96..908`) clear both the left bezel and Instagram's right-rail buttons. |
-| **Squad Sub-Brand Glow + Pride-in-Defeat + Sponsor Slots (`v6`)** | 80% GSCC Maroon/Gold + 20% per-squad accent glow & `4.5%` crest watermark (`Tigers` `#F59E0B`, `Bulls` `#EF4444`, `ThunderCats` `#C084FC`, `Bears` `#4ADE80`); `"Pride in Defeat"` loss cards lead with GSCC's top standout above the honest scoreboard; `sponsor_cta` & `sponsors` (`platinum` / `gold`) configure sponsorship visibility in `club.yaml` with zero code edits. |
+| **Pure Squad Sub-Brand Accents + Pride-in-Defeat + Sponsor Slots (`v6.1`)** | 80% GSCC Maroon/Gold + 20% pure unblended per-squad accents across Top Bar stripe/halo, 16:9 video frame rim, backdrop floodlights, `7.5%` lower crest watermark, lower card rim, and progress bar/playhead (`Tigers` `#F59E0B`, `Bulls` `#EF4444`, `ThunderCats` `#C084FC`, `Bears` `#4ADE80`); `"Pride in Defeat"` loss cards lead with GSCC's top standout above the honest scoreboard; `sponsor_cta` & `sponsors` (`platinum` / `gold`) configure sponsorship visibility in `club.yaml` with zero code edits. |
 | **Animated cards via [HyperFrames](https://github.com/heygen-com/hyperframes)** | Starts directly on a snappy `2.4s` animated intro (smart opponent wrapping + high-contrast venue shadow), `2.8s` innings break, and `5.5s` full-time card rendered from HTML/CSS/GSAP templates in `hyperframes/templates/` and re-encoded with crisp `0.25s` card transitions. Content comes from shared helpers (`hf_cards.py` / `overlays.py`) with automatic Pillow fallback (`render.card_engine: hyperframes \| pillow`). |
 | **1:1 Peak-Brightness Cover Export (`v5`)** | `<slug>_cover.jpg` (`1080×1920`, centered for Instagram's 4:5 profile grid) is extracted directly from the rendered HyperFrames intro at `intro_sec - 0.40s` (peak brightness before tail fade), guaranteeing a 1:1 visual match with the reel opening. |
 | **Zero-setup runtime** | First run downloads a portable Node 22 (only if your Node is older) and headless Chrome into `/var/tmp/gscc-hyperframes-<uid>` (mode 700; HyperFrames refuses to run Chrome/FFmpeg from folders other users could write, e.g. a world-writable home dir). Telemetry is disabled. |
