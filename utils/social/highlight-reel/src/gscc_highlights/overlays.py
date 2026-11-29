@@ -16,6 +16,8 @@ from gscc_highlights.framing import (  # noqa: F401  (re-exported for renderer /
     LOWER_CARD_W,
     LOWER_CARD_X,
     LOWER_CARD_Y_OFFSET,
+    TOP_BAR_W,
+    TOP_BAR_X,
     Layout,
     build_layout,
 )
@@ -338,16 +340,31 @@ def _make_clipped_panel(
     return panel
 
 
+def _blend_hex(hex_a: str, hex_b: str, weight_b: float) -> str:
+    ra, ga, ba, _ = _hex_rgba(hex_a)
+    rb, gb, bb, _ = _hex_rgba(hex_b)
+    t = min(1.0, max(0.0, weight_b))
+    r = int(round(ra * (1.0 - t) + rb * t))
+    g = int(round(ga * (1.0 - t) + gb * t))
+    b = int(round(ba * (1.0 - t) + bb * t))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
 def _make_stadium_canvas(
     config: ClubConfig,
     *,
     transparent_scrim: bool = False,
     mood: str = "intro",
     decor: bool = False,  # decorative gold stripes/chevrons removed by default (looked busy)
+    team_name: str = "",
+    watermark: bool = False,
 ) -> Image.Image:
-    """Build Stadium Floodlight & Heritage Hybrid backdrop (or dark translucent scrim over live video)."""
+    """Build Stadium Floodlight & Heritage Hybrid backdrop (80% GSCC Maroon/Gold + 20% Squad Accent Glow)."""
     w, h = config.width, config.height
     c = config.colors
+    sq_accent, sq_glow = config.squad_theme(team_name)
+    glow_1_hex = _blend_hex(c.crimson_glow, sq_glow, 0.30 if team_name else 0.0)
+    glow_2_hex = _blend_hex(c.gold_bright, sq_accent, 0.45 if team_name else 0.0)
     sw, sh = w // 4, h // 4  # 270x480 fast compute grid -> bicubic upscale (~12ms)
 
     yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
@@ -361,21 +378,21 @@ def _make_stadium_canvas(
         alpha = 188.0 + 48.0 * np.abs(yn - 0.50) * 2.0
         # Warm crimson stadium floodlight glow upper-left
         g1 = np.exp(-(((xn - 0.16) / 0.45) ** 2 + ((yn - 0.24) / 0.28) ** 2))
-        # Subtle warm gold rim glow lower-right
+        # Subtle squad-tinted gold rim glow lower-right
         g2 = np.exp(-(((xn - 0.88) / 0.42) ** 2 + ((yn - 0.72) / 0.28) ** 2))
 
-        cr, cg, cb = _hex_rgba(c.crimson_glow)[:3]
-        gr, gg, gb = _hex_rgba(c.gold_bright)[:3]
+        cr, cg, cb = _hex_rgba(glow_1_hex)[:3]
+        gr, gg, gb = _hex_rgba(glow_2_hex)[:3]
 
-        r = np.clip(base_r + g1 * (cr - base_r) * 0.65 + g2 * (gr - base_r) * 0.26, 0, 255)
-        g = np.clip(base_g + g1 * (cg - base_g) * 0.65 + g2 * (gg - base_g) * 0.26, 0, 255)
-        b = np.clip(base_b + g1 * (cb - base_b) * 0.65 + g2 * (gb - base_b) * 0.26, 0, 255)
+        r = np.clip(base_r + g1 * (cr - base_r) * 0.65 + g2 * (gr - base_r) * 0.28, 0, 255)
+        g = np.clip(base_g + g1 * (cg - base_g) * 0.65 + g2 * (gg - base_g) * 0.28, 0, 255)
+        b = np.clip(base_b + g1 * (cb - base_b) * 0.65 + g2 * (gb - base_b) * 0.28, 0, 255)
         a = np.clip(alpha, 155, 236)
     else:
         br0, bg0, bb0 = _hex_rgba(c.obsidian_deep)[:3]
         br1, bg1, bb1 = _hex_rgba("#1A0D0C")[:3]
-        cr, cg, cb = _hex_rgba(c.crimson_glow)[:3]
-        gr, gg, gb = _hex_rgba(c.gold_bright)[:3]
+        cr, cg, cb = _hex_rgba(glow_1_hex)[:3]
+        gr, gg, gb = _hex_rgba(glow_2_hex)[:3]
 
         # Vertical base tone
         v = yn if mood != "outro" else (1.0 - yn)
@@ -388,14 +405,14 @@ def _make_stadium_canvas(
             g2 = np.exp(-(((xn - 0.14) / 0.48) ** 2 + ((yn - 0.74) / 0.26) ** 2))
         elif mood == "break":
             g1 = np.exp(-(((xn - 0.50) / 0.58) ** 2 + ((yn - 0.46) / 0.28) ** 2))
-            g2 = np.exp(-(((xn - 0.50) / 0.40) ** 2 + ((yn - 0.66) / 0.22) ** 2))
+            g2 = np.exp(-(((xn - 0.50) / 0.42) ** 2 + ((yn - 0.68) / 0.24) ** 2))
         else:
             g1 = np.exp(-(((xn - 0.18) / 0.48) ** 2 + ((yn - 0.24) / 0.28) ** 2))
             g2 = np.exp(-(((xn - 0.86) / 0.45) ** 2 + ((yn - 0.72) / 0.28) ** 2))
 
-        r = np.clip(r + g1 * (cr - r) * 0.68 + g2 * (gr - r) * 0.26, 0, 255)
-        g = np.clip(g + g1 * (cg - g) * 0.68 + g2 * (gg - g) * 0.26, 0, 255)
-        b = np.clip(b + g1 * (cb - b) * 0.68 + g2 * (gb - b) * 0.26, 0, 255)
+        r = np.clip(r + g1 * (cr - r) * 0.68 + g2 * (gr - r) * 0.28, 0, 255)
+        g = np.clip(g + g1 * (cg - g) * 0.68 + g2 * (gg - g) * 0.28, 0, 255)
+        b = np.clip(b + g1 * (cb - b) * 0.68 + g2 * (gb - b) * 0.28, 0, 255)
         # Subtle edge vignette
         vig = 1.0 - 0.28 * (((xn - 0.5) * 1.4) ** 2 + ((yn - 0.5) * 1.2) ** 2)
         vig = np.clip(vig, 0.58, 1.0)
@@ -406,6 +423,14 @@ def _make_stadium_canvas(
 
     rgba = np.stack([r, g, b, a], axis=-1).astype(np.uint8)
     img = Image.fromarray(rgba, mode="RGBA").resize((w, h), Image.Resampling.BICUBIC)
+
+    if watermark and team_name:
+        wm = _load_squad_logo(config, team_name, 620)
+        if wm is not None:
+            wr, wg, wb, wa = wm.split()
+            wa = Image.fromarray((np.asarray(wa, dtype=np.float32) * 0.045).clip(0, 255).astype(np.uint8), mode="L")
+            wm_faint = Image.merge("RGBA", (wr, wg, wb, wa))
+            img.alpha_composite(wm_faint, ((w - wm_faint.width) // 2, 650 + (620 - wm_faint.height) // 2))
 
     if not decor:
         return img
@@ -859,13 +884,32 @@ def _gscc_perspective(match_info: MatchInfo, config: ClubConfig) -> str:
     return "win" if config.is_gscc_team(m.group(1)) else "loss"
 
 
-def _result_headline(match_info: MatchInfo, config: ClubConfig) -> tuple[str, str]:
-    """Return (outcome-first headline from GSCC's point of view, optional chase-context line)."""
+def _result_headline(
+    match_info: MatchInfo,
+    config: ClubConfig,
+    clips: Sequence[ClipSpec] | None = None,
+) -> tuple[str, str]:
+    """Return (outcome-first headline from GSCC's point of view, optional context/result line).
+
+    On a GSCC loss, uses 'Pride in Defeat' framing: leads with GSCC's top standout performer
+    (or battling effort) while keeping the honest official result right below.
+    """
     rt = " ".join((match_info.result_text or "").split())
     persp = _gscc_perspective(match_info, config)
     m = re.match(r"^(?P<team>.*?)\s+won by\s+(?P<margin>.+)$", rt, flags=re.IGNORECASE)
-    if persp in {"win", "loss"} and m:
-        head = f"{'WON' if persp == 'win' else 'LOST'} BY {m.group('margin').strip().upper()}"
+    if persp == "win" and m:
+        head = f"WON BY {m.group('margin').strip().upper()}"
+    elif persp == "loss":
+        perfs = derive_standout_performers(match_info, clips, config)
+        if perfs:
+            _, pname, pstat = _parse_performer_row(perfs[0])
+            short_stat = (pstat or "").split("(")[0].strip()
+            hero_tok = f"{pname} {short_stat}".strip()
+            head = f"{hero_tok.upper()} LEADS THE FIGHT"
+        else:
+            squad = (match_info.gscc_team or "GSCC").strip().upper()
+            head = f"{squad} BATTLED TO THE WIRE"
+        return head, rt
     else:
         head = (rt or match_info.title or "").upper()
 
@@ -880,24 +924,35 @@ def _result_headline(match_info: MatchInfo, config: ClubConfig) -> tuple[str, st
     return head, context
 
 
-def _intro_hook_text(match_info: MatchInfo, config: ClubConfig) -> str:
-    """Stakes line for the intro: result on a win, score line on other completed games, chase target if partial."""
+def _intro_hook_text(
+    match_info: MatchInfo,
+    config: ClubConfig,
+    clips: Sequence[ClipSpec] | None = None,
+) -> str:
+    """Stakes line for the intro: result on a win, GSCC hero/score on losses, chase target if partial."""
     persp = _gscc_perspective(match_info, config)
     if persp == "win":
-        return _result_headline(match_info, config)[0]
+        return _result_headline(match_info, config, clips=clips)[0]
+    if persp == "loss":
+        perfs = derive_standout_performers(match_info, clips, config)
+        if perfs:
+            _, pname, pstat = _parse_performer_row(perfs[0])
+            short_stat = (pstat or "").split("(")[0].strip()
+            if pname and short_stat:
+                return f"{pname.upper()}  •  {short_stat.upper()}"
     inns = sorted(match_info.innings, key=lambda i: i.innings_number)
     if (match_info.result_text or "").strip():
         if len(inns) >= 2:
             a, b = inns[0], inns[1]
-            return (
-                f"{_team_initials(a.batting_team)} {a.runs}/{a.wickets}   •   "
-                f"{_team_initials(b.batting_team)} {b.runs}/{b.wickets}"
-            )
+            sa = str(a.runs) if a.wickets >= 10 else f"{a.runs}/{a.wickets}"
+            sb = str(b.runs) if b.wickets >= 10 else f"{b.runs}/{b.wickets}"
+            return f"{_innings_monogram(a)} {sa}   •   {_innings_monogram(b)} {sb}"
         return ""
     inn1 = inns[0] if inns else None
     if inn1 and inn1.runs > 0 and not match_info.is_derby:
         if config.is_gscc_team(inn1.batting_team):
-            return f"{inn1.runs}/{inn1.wickets}  ({_format_overs_display(inn1.overs_text).upper()})"
+            sc1 = str(inn1.runs) if inn1.wickets >= 10 else f"{inn1.runs}/{inn1.wickets}"
+            return f"{sc1}  ({_format_overs_display(inn1.overs_text).upper()})"
         return f"CHASING {inn1.runs + 1}"
     return ""
 
@@ -990,10 +1045,10 @@ def _draw_intro_content(
     img.alpha_composite(pill_panel, (px, py))
     _draw_centered_top(draw, cx, py + (ph - pth) // 2, pill_txt, f_pill, _hex_rgba(c.pure_white), tracking=4)
 
-    # 4. Matchup stack (never orphan-wraps; both teams share one font size)
+    # 4. Matchup stack (96px horizontal safe inset -> max_team_w = 868px for 19.5:9 full-screen phones)
     team_a, team_b = _split_match_teams(match_info)
-    y_match = py + ph + 64
-    max_team_w = 900
+    y_match = py + ph + 56
+    max_team_w = 868
 
     if team_b:
         ta_up, tb_up = team_a.upper(), team_b.upper()
@@ -1027,8 +1082,8 @@ def _draw_intro_content(
         f_ven = _fit_font(draw, config, match_info.venue, 840, 26, 19, "medium")
         y_meta = _draw_centered_top(draw, cx, y_meta, match_info.venue, f_ven, _hex_rgba(c.muted_text)) + 16
 
-    # 6. Stakes / hook chip (result on a win, score line on other results, chase target on partial streams)
-    hook = _intro_hook_text(match_info, config)
+    # 6. Stakes / hook chip (result on a win, GSCC hero on loss, chase target on partial streams)
+    hook = _intro_hook_text(match_info, config, clips=clips)
     if hook:
         f_hook = _fit_font(draw, config, hook, 800, 42, 26, "black", tracking=3)
         htw, hth, _ = _measure_tracked(draw, hook, f_hook, tracking=3)
@@ -1064,7 +1119,8 @@ def render_intro_overlay(
     clips: Sequence[ClipSpec] | None = None,
 ) -> Path:
     """Render translucent RGBA Stadium Floodlight Intro overlay to composite over live teaser clip."""
-    img = _make_stadium_canvas(config, transparent_scrim=True, mood="intro")
+    tname = "" if match_info.is_derby else match_info.gscc_team
+    img = _make_stadium_canvas(config, transparent_scrim=True, mood="intro", team_name=tname)
     _draw_intro_content(img, match_info, config, clips=clips)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path)
@@ -1080,6 +1136,7 @@ def render_intro_card(
 ) -> Path:
     """Render full-bleed 1080x1920 Intro slate or Instagram 4:5 Cover image."""
     w, h = config.width, config.height
+    tname = "" if match_info.is_derby else match_info.gscc_team
     if bg_frame_path and bg_frame_path.exists():
         try:
             bg = Image.open(bg_frame_path).convert("RGBA")
@@ -1096,12 +1153,12 @@ def render_intro_card(
             for ch in range(3):
                 arr[:, :, ch] = np.clip((lum * 0.65 + arr[:, :, ch] * 0.35) * 0.68, 0, 255)
             bg = Image.fromarray(arr.astype(np.uint8), mode="RGBA").resize((w, h), Image.Resampling.BICUBIC)
-            scrim = _make_stadium_canvas(config, transparent_scrim=True, mood="intro")
+            scrim = _make_stadium_canvas(config, transparent_scrim=True, mood="intro", team_name=tname)
             img = Image.alpha_composite(bg, scrim)
         except Exception:
-            img = _make_stadium_canvas(config, transparent_scrim=False, mood="intro")
+            img = _make_stadium_canvas(config, transparent_scrim=False, mood="intro", team_name=tname)
     else:
-        img = _make_stadium_canvas(config, transparent_scrim=False, mood="intro")
+        img = _make_stadium_canvas(config, transparent_scrim=False, mood="intro", team_name=tname)
 
     _draw_intro_content(img, match_info, config, clips=clips)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1123,25 +1180,26 @@ def render_innings_break_card(
     out_path: Path,
     clips: Sequence[ClipSpec] | None = None,
 ) -> Path:
-    """Render 1080x1920 Innings Break card: 1st-innings score, chase maths and GSCC's own contributors."""
-    bx = 60
-    bw = config.safe_right_x - bx - 4  # 846px inside IG safe_right_x (910)
-    cx = bx + bw // 2  # unified safe-zone visual axis (483px)
+    """Render 1080x1920 Innings Break card: 540px centered hero top + x=96..908 safe lower contributors."""
+    bx = max(LOWER_CARD_X, config.safe_left_x)
+    bw = min(LOWER_CARD_W, config.safe_right_x - bx - 2)  # 812px (x=96..908)
+    cx = config.width // 2  # 540px true phone center for upper hero elements (y < 960)
+    top_w = config.width - 2 * bx  # 888px
     c = config.colors
-    img = _make_stadium_canvas(config, transparent_scrim=False, mood="break")
+    tname = "" if match_info.is_derby else match_info.gscc_team
+    img = _make_stadium_canvas(config, transparent_scrim=False, mood="break", team_name=tname, watermark=True)
     draw = ImageDraw.Draw(img)
 
     inn1 = next((i for i in match_info.innings if i.innings_number == 1), None)
-    inn2 = next((i for i in match_info.innings if i.innings_number == 2), None)
     bat1_team = inn1.batting_team if inn1 else match_info.gscc_team
     bat1_is_gscc = config.is_gscc_team(bat1_team)
 
-    # Top pill: INNINGS BREAK
+    # Top pill: INNINGS BREAK (centered on 540px)
     f_pill = _load_font(config, 24, "extrabold")
     pill_txt = "INNINGS BREAK"
     ptw, pth, _ = _measure_tracked(draw, pill_txt, f_pill, tracking=5)
     pw, ph = ptw + 64, pth + 26
-    px, py = cx - pw // 2, 300
+    px, py = cx - pw // 2, 286
     pill = _make_clipped_panel(
         pw, ph, radius=ph // 2, fill_top=_hex_rgba(c.surface_glass, 235), outline=_hex_rgba(c.gold_soft, 210), outline_width=2
     )
@@ -1149,8 +1207,8 @@ def render_innings_break_card(
     _draw_centered_top(draw, cx, py + (ph - pth) // 2, pill_txt, f_pill, _hex_rgba(c.gold_soft), tracking=5)
 
     # Crest: GSCC squad crest when GSCC batted; otherwise an OPPONENT monogram ring (never the GSCC crest!)
-    crest_y = py + ph + 40
-    ring = 150
+    crest_y = py + ph + 36
+    ring = 146
     squad = _load_squad_logo(config, bat1_team, ring) if bat1_is_gscc else None
     if squad is not None:
         _draw_soft_halo(img, cx, crest_y + squad.height // 2, 130, c.gold_bright, 58)
@@ -1164,32 +1222,32 @@ def render_innings_break_card(
             width=3,
         )
         init = _innings_monogram(inn1, bat1_team)
-        f_init = _load_font(config, 44 if len(init) >= 3 else 50, "black")
+        f_init = _load_font(config, 42 if len(init) >= 3 else 48, "black")
         itw, ith, _ = _measure_tracked(draw, init, f_init)
         _draw_text_top(draw, cx - itw / 2, crest_y + (ring - ith) / 2, init, f_init, _hex_rgba(c.warm_white))
         crest_h = ring
 
-    y = crest_y + crest_h + 30
-    f_team = _fit_font(draw, config, bat1_team.upper(), bw, 46, 28, "black")
+    y = crest_y + crest_h + 26
+    f_team = _fit_font(draw, config, bat1_team.upper(), top_w, 44, 26, "black")
     y = _draw_centered_top(draw, cx, y, bat1_team.upper(), f_team, _hex_rgba(c.pure_white))
 
     if inn1 and (inn1.runs > 0 or inn1.wickets > 0):
         score_str, meta_str = _format_innings_score_pair(inn1, uppercase=True)
-        f_big = _fit_font(draw, config, score_str, bw, 190, 100, "black")
-        y = _draw_centered_top(draw, cx, y + 26, score_str, f_big, _hex_rgba(c.gold_soft))
+        f_big = _fit_font(draw, config, score_str, top_w, 182, 100, "black")
+        y = _draw_centered_top(draw, cx, y + 22, score_str, f_big, _hex_rgba(c.gold_soft))
 
-        f_ov = _fit_font(draw, config, meta_str, bw, 28, 19, "semibold", tracking=3)
-        y = _draw_centered_top(draw, cx, y + 22, meta_str, f_ov, _hex_rgba(c.muted_text), tracking=3)
+        f_ov = _fit_font(draw, config, meta_str, top_w, 26, 18, "semibold", tracking=3)
+        y = _draw_centered_top(draw, cx, y + 18, meta_str, f_ov, _hex_rgba(c.muted_text), tracking=3)
 
-        div_y = y + 44
-        draw.line([(cx - 210, div_y), (cx + 210, div_y)], fill=_hex_rgba(c.gold_accent, 160), width=2)
+        div_y = y + 36
+        draw.line([(cx - 190, div_y), (cx + 190, div_y)], fill=_hex_rgba(c.gold_accent, 160), width=2)
 
         target = inn1.runs + 1
         tgt_txt = f"TARGET  {target}"
-        f_tgt = _load_font(config, 46, "black")
+        f_tgt = _load_font(config, 44, "black")
         ttw, tth, _ = _measure_tracked(draw, tgt_txt, f_tgt, tracking=4)
-        tpw, tph = ttw + 88, tth + 38
-        tpx, tpy = cx - tpw // 2, div_y + 38
+        tpw, tph = ttw + 84, tth + 36
+        tpx, tpy = cx - tpw // 2, div_y + 32
         tgt_pill = _make_clipped_panel(
             tpw,
             tph,
@@ -1203,14 +1261,12 @@ def render_innings_break_card(
         _draw_centered_top(draw, cx, tpy + (tph - tth) // 2, tgt_txt, f_tgt, _hex_rgba(c.pure_white), tracking=4)
         y = tpy + tph
 
-        # Chase maths (replaces the redundant 'X NEED N TO WIN' line)
         max_balls = _infer_max_balls(match_info)
         rrr = target / (max_balls / 6.0)
         chase_line = f"{target} OFF {max_balls} BALLS   •   RRR {rrr:.2f}"
-        f_ch = _fit_font(draw, config, chase_line, bw, 30, 20, "extrabold", tracking=3)
-        y = _draw_centered_top(draw, cx, y + 28, chase_line, f_ch, _hex_rgba(c.warm_white), tracking=3)
+        f_ch = _fit_font(draw, config, chase_line, top_w, 28, 19, "extrabold", tracking=3)
+        y = _draw_centered_top(draw, cx, y + 24, chase_line, f_ch, _hex_rgba(c.warm_white), tracking=3)
 
-        # GSCC's own contributors in the 1st innings (bowlers if we fielded, batters if we batted)
         if not match_info.is_derby:
             role = "BAT" if bat1_is_gscc else "BOWL"
             pool = [cl for cl in (clips or []) if cl.innings_number == 1]
@@ -1225,10 +1281,10 @@ def render_innings_break_card(
                 squad_label = (match_info.gscc_team or "GSCC").upper().replace("GSCC ", "")
                 hdr = f"{squad_label} WITH THE {'BAT' if role == 'BAT' else 'BALL'}"
                 lx, lw = bx, bw
-                y += 54
-                _, sh_h = _draw_text_top(draw, lx + 4, y, hdr, _load_font(config, 20, "extrabold"), _hex_rgba(c.gold_soft), tracking=5)
-                y += sh_h + 16
-                row_h = 76
+                y = max(960, y + 48)
+                _, sh_h = _draw_text_top(draw, lx + 4, y, hdr, _load_font(config, 19, "extrabold"), _hex_rgba(c.gold_soft), tracking=5)
+                y += sh_h + 14
+                row_h = 72
                 panel = _make_clipped_panel(
                     lw,
                     row_h * len(rows) + 10,
@@ -1243,27 +1299,27 @@ def render_innings_break_card(
                 for i, (r, nm, st) in enumerate(rows):
                     ry = y + 5 + i * row_h
                     if i:
-                        draw.line([(lx + 24, ry), (lx + lw - 24, ry)], fill=_hex_rgba(c.gold_accent, 45), width=1)
+                        draw.line([(lx + 22, ry), (lx + lw - 22, ry)], fill=_hex_rgba(c.gold_accent, 45), width=1)
                     rb_bg = c.crimson_signal if r == "BOWL" else c.gold_soft
                     rb_fg = c.pure_white if r == "BOWL" else c.obsidian_deep
-                    rb = _make_clipped_panel(92, 34, radius=10, fill_top=_hex_rgba(rb_bg, 245))
-                    img.alpha_composite(rb, (lx + 24, ry + (row_h - 34) // 2))
+                    rb = _make_clipped_panel(88, 34, radius=10, fill_top=_hex_rgba(rb_bg, 245))
+                    img.alpha_composite(rb, (lx + 22, ry + (row_h - 34) // 2))
                     f_role = _load_font(config, 18, "black")
                     rtw, rth, _ = _measure_tracked(draw, r, f_role, tracking=1)
-                    _draw_text_top(draw, lx + 24 + (92 - rtw) / 2, ry + (row_h - rth) / 2, r, f_role, _hex_rgba(rb_fg), tracking=1)
-                    f_st = _load_font(config, 30, "extrabold")
+                    _draw_text_top(draw, lx + 22 + (88 - rtw) / 2, ry + (row_h - rth) / 2, r, f_role, _hex_rgba(rb_fg), tracking=1)
+                    f_st = _load_font(config, 29, "extrabold")
                     stw, sth, _ = _measure_tracked(draw, st, f_st)
                     if st:
-                        _draw_text_top(draw, lx + lw - 28 - stw, ry + (row_h - sth) / 2, st, f_st, _hex_rgba(c.gold_soft))
-                    f_nm = _fit_font(draw, config, nm, lw - 148 - stw - 60, 32, 20, "bold")
+                        _draw_text_top(draw, lx + lw - 26 - stw, ry + (row_h - sth) / 2, st, f_st, _hex_rgba(c.gold_soft))
+                    f_nm = _fit_font(draw, config, nm, lw - 134 - stw - 50, 30, 19, "bold")
                     _, nh, _ = _measure_tracked(draw, nm, f_nm)
-                    _draw_text_top(draw, lx + 140, ry + (row_h - nh) / 2, nm, f_nm, _hex_rgba(c.pure_white))
+                    _draw_text_top(draw, lx + 132, ry + (row_h - nh) / 2, nm, f_nm, _hex_rgba(c.pure_white))
     else:
-        f_big = _load_font(config, 54, "black")
+        f_big = _load_font(config, 52, "black")
         _draw_centered_top(draw, cx, y + 48, "2ND INNINGS COMING UP", f_big, _hex_rgba(c.gold_soft))
 
     f_foot = _load_font(config, 22, "bold")
-    _draw_centered_top(draw, cx, 1408, f"{config.instagram_handle}   •   {config.website}", f_foot, _hex_rgba(c.gold_accent))
+    _draw_centered_top(draw, bx + bw // 2, 1412, f"{config.instagram_handle}   •   {config.website}", f_foot, _hex_rgba(c.gold_accent))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(out_path)
@@ -1275,9 +1331,9 @@ def render_innings_break_card(
 # ---------------------------------------------------------------------------
 
 
-def render_clip_backdrop(config: ClubConfig, out_path: Path) -> Path:
-    """Static brand backdrop (no decorative lines) shown behind the video band of every clip."""
-    img = _make_stadium_canvas(config, transparent_scrim=False, mood="break", decor=False)
+def render_clip_backdrop(config: ClubConfig, out_path: Path, team_name: str = "") -> Path:
+    """Static brand backdrop (80% GSCC + 20% Squad Accent Glow, no decorative lines) behind every clip."""
+    img = _make_stadium_canvas(config, transparent_scrim=False, mood="break", decor=False, team_name=team_name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(out_path)
     return out_path
@@ -1292,18 +1348,22 @@ def render_clip_top_overlay(
     clip_index: int | None = None,
     clip_total: int | None = None,
     innings_split: int | None = None,
+    header_override: tuple[str, str, str] | None = None,
 ) -> Path:
-    """Render static transparent 1080x1920 RGBA overlay: slim Top Bar, video hairlines and reel progress bar."""
+    """Render static transparent 1080x1920 RGBA overlay: 540px-centered Top Bar, hairlines & progress bar."""
     w, h = config.width, config.height
     c = config.colors
     layout = layout or build_layout(config, None)
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # --- 1. SLIM LIVE-CONTEXT TOP BAR ---
-    hdr_x1 = 44
+    sq_accent, _ = config.squad_theme("" if match_info.is_derby else match_info.gscc_team)
+    rim_hex = _blend_hex(c.gold_accent, sq_accent, 0.42 if not match_info.is_derby else 0.0)
+
+    # --- 1. SLIM LIVE-CONTEXT TOP BAR (x=96..984 -> dead-centered on 540px & safe on 19.5:9 full-screen phones!) ---
+    hdr_x1 = max(TOP_BAR_X, config.safe_left_x)
     hdr_y1 = layout.header_y
-    hdr_w = w - 88  # 992
+    hdr_w = w - 2 * hdr_x1  # 888px
     hdr_h = layout.header_h
 
     top_panel = _make_clipped_panel(
@@ -1312,26 +1372,29 @@ def render_clip_top_overlay(
         radius=20,
         fill_top=_hex_rgba(c.surface_glass, 232),
         fill_bot=_hex_rgba(c.obsidian_deep, 240),
-        outline=_hex_rgba(c.gold_accent, 145),
+        outline=_hex_rgba(rim_hex, 175),
         outline_width=2,
-        top_bar=(4, _hex_rgba(c.gold_soft, 230)),
+        top_bar=(4, _hex_rgba(rim_hex, 235)),
     )
     img.alpha_composite(top_panel, (hdr_x1, hdr_y1))
 
     # Left: Squad Crest (or GSCC Club Crest on derbies / fallback)
-    crest_px = min(86, hdr_h - 26)
+    crest_px = min(82, hdr_h - 28)
     crest = (
         None if match_info.is_derby else _load_squad_logo(config, match_info.gscc_team, crest_px)
     ) or _load_club_logo(config, crest_px)
-    img.alpha_composite(crest, (hdr_x1 + 20, hdr_y1 + (hdr_h - crest.height) // 2 + 2))
+    img.alpha_composite(crest, (hdr_x1 + 18, hdr_y1 + (hdr_h - crest.height) // 2 + 2))
 
-    # Right: Cache-Safe Live Match Phase Pill
-    phase_txt, is_clutch = _compute_live_phase_label(match_info, clip)
-    f_phase = _load_font(config, 20, "extrabold")
+    # Right: Cache-Safe Live Match Phase Pill (or custom POTM/Blitz pill)
+    if header_override is not None:
+        phase_txt, is_clutch = header_override[2], True
+    else:
+        phase_txt, is_clutch = _compute_live_phase_label(match_info, clip)
+    f_phase = _load_font(config, 19, "extrabold")
     ptw, pth, _ = _measure_tracked(draw, phase_txt, f_phase, tracking=1)
-    ph_w = ptw + 32
-    ph_h = pth + 20
-    ph_x = hdr_x1 + hdr_w - ph_w - 20
+    ph_w = ptw + 28
+    ph_h = pth + 18
+    ph_x = hdr_x1 + hdr_w - ph_w - 18
     ph_y = hdr_y1 + (hdr_h - ph_h) // 2 + 2
 
     is_chase_pill = phase_txt.startswith("NEED ") or phase_txt == "TARGET CHASED"
@@ -1339,32 +1402,31 @@ def render_clip_top_overlay(
         p_fill_t, p_fill_b = _hex_rgba(c.crimson_signal, 245), _hex_rgba(c.maroon_dark, 245)
         p_outline, p_fg = _hex_rgba(c.gold_soft, 180), _hex_rgba(c.pure_white)
     elif is_chase_pill:
-        # Solid gold chase pill so 'NEED 37 OFF 49' is instantly scannable above the video
         p_fill_t, p_fill_b = _hex_rgba(c.gold_soft, 255), _hex_rgba(c.gold_accent, 255)
         p_outline, p_fg = None, _hex_rgba(c.obsidian_deep)
     else:
         p_fill_t, p_fill_b = _hex_rgba("#27211E", 235), _hex_rgba("#1C1715", 235)
-        p_outline, p_fg = _hex_rgba(c.gold_accent, 140), _hex_rgba(c.gold_soft)
+        p_outline, p_fg = _hex_rgba(rim_hex, 150), _hex_rgba(c.gold_soft)
 
     phase_pill = _make_clipped_panel(
         ph_w, ph_h, radius=12, fill_top=p_fill_t, fill_bot=p_fill_b, outline=p_outline, outline_width=1 if p_outline else 0
     )
     img.alpha_composite(phase_pill, (ph_x, ph_y))
-    _draw_text_top(draw, ph_x + 16, ph_y + (ph_h - pth) // 2, phase_txt, f_phase, p_fg, tracking=1)
+    _draw_text_top(draw, ph_x + 14, ph_y + (ph_h - pth) // 2, phase_txt, f_phase, p_fg, tracking=1)
 
-    # Middle: Matchup Title + Meta (fitted cleanly between crest and phase pill, vertically centred)
-    tx = hdr_x1 + 20 + crest.width + 20
-    avail_w = max(180, ph_x - tx - 18)
+    # Middle: Matchup Title + Meta
+    tx = hdr_x1 + 18 + crest.width + 18
+    avail_w = max(160, ph_x - tx - 16)
 
-    match_str = match_info.title or config.name
-    f_match = _fit_font(draw, config, match_str, avail_w, 30, 21, "extrabold")
+    match_str = header_override[0] if header_override is not None else (match_info.title or config.name)
+    f_match = _fit_font(draw, config, match_str, avail_w, 28, 19, "extrabold")
     if _measure_tracked(draw, match_str, f_match)[0] > avail_w:
         while len(match_str) > 8 and _measure_tracked(draw, match_str + "…", f_match)[0] > avail_w:
             match_str = match_str[:-1].rstrip()
         match_str += "…"
 
-    meta_str = _meta_line(match_info) or config.name.upper()
-    f_meta = _fit_font(draw, config, meta_str, avail_w, 20, 16, "medium")
+    meta_str = header_override[1] if header_override is not None else (_meta_line(match_info) or config.name.upper())
+    f_meta = _fit_font(draw, config, meta_str, avail_w, 19, 15, "medium")
     if _measure_tracked(draw, meta_str, f_meta)[0] > avail_w:
         while len(meta_str) > 8 and _measure_tracked(draw, meta_str + "…", f_meta)[0] > avail_w:
             meta_str = meta_str[:-1].rstrip()
@@ -1372,10 +1434,10 @@ def render_clip_top_overlay(
 
     _, mh, _ = _measure_tracked(draw, match_str, f_match)
     _, sh, _ = _measure_tracked(draw, meta_str, f_meta)
-    block_h = mh + 12 + sh
+    block_h = mh + 10 + sh
     y_t1 = hdr_y1 + max(14, (hdr_h - block_h) // 2 + 2)
     _draw_text_top(draw, tx, y_t1, match_str, f_match, _hex_rgba(c.pure_white))
-    _draw_text_top(draw, tx, y_t1 + mh + 12, meta_str, f_meta, _hex_rgba(c.muted_text))
+    _draw_text_top(draw, tx, y_t1 + mh + 10, meta_str, f_meta, _hex_rgba(c.muted_text))
 
     # --- 2. VIDEO FRAME TRIM HAIRLINES ---
     vy1 = layout.video_y
@@ -1384,16 +1446,18 @@ def render_clip_top_overlay(
         a = int(90 * (1.0 - offset / 8.0))
         draw.line([(0, vy1 - 2 - offset), (w, vy1 - 2 - offset)], fill=(0, 0, 0, a), width=1)
         draw.line([(0, vy2 + 2 + offset), (w, vy2 + 2 + offset)], fill=(0, 0, 0, a), width=1)
-    draw.rectangle([(0, vy1 - 2), (w, vy1)], fill=_hex_rgba(c.gold_accent, 235))
-    draw.rectangle([(0, vy2), (w, vy2 + 2)], fill=_hex_rgba(c.gold_accent, 235))
+    draw.rectangle([(0, vy1 - 2), (w, vy1)], fill=_hex_rgba(rim_hex, 235))
+    draw.rectangle([(0, vy2), (w, vy2 + 2)], fill=_hex_rgba(rim_hex, 235))
 
-    # --- 3. REEL PROGRESS: one thin bar + innings-break notch + active-innings gold highlight + "N / TOTAL" ---
+    # --- 3. REEL PROGRESS: x=96..908 (safe from both left bezel & right IG icons!) ---
     if layout.progress_y is not None and clip_total and clip_index is not None and clip_total > 1:
-        bx0, bx1, by0 = LOWER_CARD_X, LOWER_CARD_X + LOWER_CARD_W, layout.progress_y
+        bx0 = max(LOWER_CARD_X, config.safe_left_x)
+        bx1 = min(bx0 + LOWER_CARD_W, config.safe_right_x - 2)
+        by0 = layout.progress_y
         draw.rounded_rectangle([(bx0, by0), (bx1, by0 + 6)], radius=3, fill=_hex_rgba(c.warm_white, 60))
         done_x = bx0 + int((bx1 - bx0) * (clip_index + 1) / clip_total)
         draw.rounded_rectangle([(bx0, by0), (done_x, by0 + 6)], radius=3, fill=_hex_rgba(c.gold_soft, 255))
-        f_cnt = _load_font(config, 22, "extrabold")
+        f_cnt = _load_font(config, 21, "extrabold")
         cnt = f"{clip_index + 1} / {clip_total}"
         cw_, _, _ = _measure_tracked(draw, cnt, f_cnt, tracking=2)
         cnt_x = bx1 - cw_
@@ -1410,8 +1474,7 @@ def render_clip_top_overlay(
             _draw_text_top(draw, bx0, by0 + 22, "1ST INN", f_on if in1_active else f_off, col_on if in1_active else col_off, tracking=3)
             lbl2_f = f_off if in1_active else f_on
             lbl2_w, _, _ = _measure_tracked(draw, "2ND INN", lbl2_f, tracking=3)
-            # Place '2ND INN' right at the notch, clamped cleanly between '1ST INN' and 'N / TOTAL'
-            x2 = max(bx0 + lbl1_w + 26, min(nx + 10, cnt_x - lbl2_w - 22))
+            x2 = max(bx0 + lbl1_w + 24, min(nx + 10, cnt_x - lbl2_w - 20))
             _draw_text_top(draw, x2, by0 + 22, "2ND INN", lbl2_f, col_off if in1_active else col_on, tracking=3)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1425,10 +1488,14 @@ def render_clip_lower_card(
     config: ClubConfig,
     out_path: Path,
 ) -> Path:
-    """Render standalone 862x262 RGBA Lower Callout Card (animated with delayed slide-in in FFmpeg)."""
+    """Render standalone 812x262 RGBA Lower Callout Card (x=96..908 -> zero full-screen edge clipping!)."""
     c = config.colors
-    cw, ch = LOWER_CARD_W, LOWER_CARD_H
+    lx = max(LOWER_CARD_X, config.safe_left_x)
+    cw = min(LOWER_CARD_W, config.safe_right_x - lx - 2)
+    ch = LOWER_CARD_H
     pill_bg, pill_fg, accent_hex, display_badge = _event_palette(clip, config)
+    sq_accent, _ = config.squad_theme("" if match_info.is_derby else match_info.gscc_team)
+    border_hex = accent_hex if clip.event_type == "wicket" else _blend_hex(accent_hex, sq_accent, 0.38 if not match_info.is_derby else 0.0)
 
     card = _make_clipped_panel(
         cw,
@@ -1436,7 +1503,7 @@ def render_clip_lower_card(
         radius=22,
         fill_top=_hex_rgba(c.surface_glass, 240),
         fill_bot=_hex_rgba(c.obsidian_deep, 246),
-        outline=_hex_rgba(accent_hex, 155),
+        outline=_hex_rgba(border_hex, 168),
         outline_width=2,
         left_bar=(10, _hex_rgba(accent_hex, 255)),
     )
@@ -1541,7 +1608,7 @@ def render_clip_overlay(
 
     full = Image.open(top_tmp).convert("RGBA")
     low = Image.open(low_tmp).convert("RGBA")
-    full.alpha_composite(low, (LOWER_CARD_X, layout.card_y))
+    full.alpha_composite(low, (max(LOWER_CARD_X, config.safe_left_x), layout.card_y))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     full.save(out_path)
 
@@ -1555,8 +1622,10 @@ def render_clip_overlay(
 # ---------------------------------------------------------------------------
 
 
-def _outro_status_pill(match_info: MatchInfo) -> str:
+def _outro_status_pill(match_info: MatchInfo, config: ClubConfig | None = None) -> str:
     if (match_info.result_text or "").strip():
+        if config is not None and _gscc_perspective(match_info, config) == "loss":
+            return "FULL TIME  •  TOUGH FIGHT"
         return "FULL TIME"
     return "MATCH SUMMARY"  # stream stopped midway: summarise what we have (no 'to be continued')
 
@@ -1567,53 +1636,65 @@ def render_outro_card(
     out_path: Path,
     clips: Sequence[ClipSpec] | None = None,
 ) -> Path:
-    """Render 1080x1920 broadcast Full-Time Scorecard aligned on the unified IG safe-zone axis."""
-    bx = 60
-    bw = config.safe_right_x - bx - 4  # 846px inside IG right-rail safe zone
-    cx = bx + bw // 2  # unified vertical axis (483px) shared by header, cards, and footer
+    """Render 1080x1920 broadcast Full-Time Scorecard: 540px centered top + x=96..908 safe lower stack."""
+    bx = max(LOWER_CARD_X, config.safe_left_x)
+    bw = min(LOWER_CARD_W, config.safe_right_x - bx - 2)  # 812px inside x=96..908
+    cx_top = config.width // 2  # 540px true phone center for upper crests & headline (y < 600)
+    top_w = config.width - 2 * bx  # 888px
+    cx_bot = bx + bw // 2
     c = config.colors
-    img = _make_stadium_canvas(config, transparent_scrim=False, mood="outro")
+    tname = "" if match_info.is_derby else match_info.gscc_team
+    img = _make_stadium_canvas(config, transparent_scrim=False, mood="outro", team_name=tname, watermark=True)
     draw = ImageDraw.Draw(img)
 
-    # 1. Dual-crest header
-    crest_bot = _composite_crest_lockup(img, match_info, config, cx, 240, 114)
+    # 1. Dual-crest header (centered on 540px)
+    crest_bot = _composite_crest_lockup(img, match_info, config, cx_top, 218, 102)
 
-    # 2. Status pill: FULL TIME vs MATCH SUMMARY
-    status_txt = _outro_status_pill(match_info)
-    f_pill = _load_font(config, 22, "black")
+    # 2. Status pill: FULL TIME vs FULL TIME • TOUGH FIGHT vs MATCH SUMMARY
+    is_loss = _gscc_perspective(match_info, config) == "loss"
+    status_txt = _outro_status_pill(match_info, config)
+    f_pill = _load_font(config, 21, "black")
     ptw, pth, _ = _measure_tracked(draw, status_txt, f_pill, tracking=4)
-    pw, ph = ptw + 56, pth + 22
-    px, py = cx - pw // 2, crest_bot + 22
-    pill = _make_clipped_panel(
-        pw, ph, radius=ph // 2, fill_top=_hex_rgba(c.gold_soft, 255), fill_bot=_hex_rgba(c.gold_accent, 255)
-    )
+    pw, ph = ptw + 54, pth + 20
+    px, py = cx_top - pw // 2, crest_bot + 18
+    if is_loss:
+        pill = _make_clipped_panel(
+            pw, ph, radius=ph // 2, fill_top=_hex_rgba(c.maroon_hover, 245), fill_bot=_hex_rgba(c.maroon_dark, 245),
+            outline=_hex_rgba(c.gold_soft, 190), outline_width=2,
+        )
+        pill_fg = _hex_rgba(c.pure_white)
+    else:
+        pill = _make_clipped_panel(
+            pw, ph, radius=ph // 2, fill_top=_hex_rgba(c.gold_soft, 255), fill_bot=_hex_rgba(c.gold_accent, 255)
+        )
+        pill_fg = _hex_rgba(c.obsidian_deep)
     img.alpha_composite(pill, (px, py))
-    _draw_centered_top(draw, cx, py + (ph - pth) // 2, status_txt, f_pill, _hex_rgba(c.obsidian_deep), tracking=4)
+    _draw_centered_top(draw, cx_top, py + (ph - pth) // 2, status_txt, f_pill, pill_fg, tracking=4)
 
-    # 3. Outcome-first headline (GSCC point of view) + chase context + meta
-    head, context = _result_headline(match_info, config)
-    y = py + ph + 28
-    f_res = _fit_font(draw, config, head, bw, 84, 38, "black")
-    res_lines = _wrap_pixel_lines(draw, head, f_res, bw, max_lines=2)
+    # 3. Outcome-first headline (or Pride-in-Defeat hero headline) + context + meta
+    head, context = _result_headline(match_info, config, clips=clips)
+    y = py + ph + 20
+    f_res = _fit_font(draw, config, head, top_w, 76, 36, "black")
+    res_lines = _wrap_pixel_lines(draw, head, f_res, top_w, max_lines=2)
     for line in res_lines:
-        y = _draw_centered_top(draw, cx, y, line, f_res, _hex_rgba(c.pure_white)) + 10
+        y = _draw_centered_top(draw, cx_top, y, line, f_res, _hex_rgba(c.pure_white)) + 8
     if context:
-        f_ctx = _fit_font(draw, config, context, bw, 26, 18, "medium")
-        y = _draw_centered_top(draw, cx, y + 6, context, f_ctx, _hex_rgba(c.warm_white, 225)) + 6
+        f_ctx = _fit_font(draw, config, context, top_w, 25, 18, "medium")
+        y = _draw_centered_top(draw, cx_top, y + 4, context, f_ctx, _hex_rgba(c.warm_white, 228)) + 4
     meta_s = _meta_line(match_info)
     if meta_s:
-        f_m = _fit_font(draw, config, meta_s, bw, 22, 17, "medium")
-        y = _draw_centered_top(draw, cx, y + 8, meta_s, f_m, _hex_rgba(c.muted_text)) + 6
+        f_m = _fit_font(draw, config, meta_s, top_w, 21, 16, "medium")
+        y = _draw_centered_top(draw, cx_top, y + 6, meta_s, f_m, _hex_rgba(c.muted_text)) + 4
 
-    # 4. Big two-row scoreboard (unified safe-zone width)
+    # 4. Big two-row scoreboard (x=96..908 safe width)
     innings = match_info.innings[:2]
-    row_h = 150
-    sb_h = max(150, len(innings) * row_h)
-    sb_y = y + 32
+    row_h = 132
+    sb_h = max(132, len(innings) * row_h)
+    sb_y = y + 22
     sb_panel = _make_clipped_panel(
         bw,
         sb_h,
-        radius=26,
+        radius=24,
         fill_top=_hex_rgba(c.surface_glass, 240),
         fill_bot=_hex_rgba(c.obsidian_deep, 245),
         outline=_hex_rgba(c.gold_accent, 160),
@@ -1624,16 +1705,16 @@ def render_outro_card(
     for idx, inn in enumerate(innings):
         ry = idx * row_h
         if idx > 0:
-            sb_draw.line([(28, ry), (bw - 28, ry)], fill=_hex_rgba(c.gold_accent, 60), width=1)
+            sb_draw.line([(26, ry), (bw - 26, ry)], fill=_hex_rgba(c.gold_accent, 60), width=1)
 
         is_gscc = config.is_gscc_team(inn.batting_team)
         is_win = _is_winning_team(inn.batting_team, match_info.result_text)
         if is_win:
             win_col = _hex_rgba(c.gold_soft if is_gscc else c.crimson_signal, 255)
-            sb_draw.rectangle([(0, ry + 16), (8, ry + row_h - 16)], fill=win_col)
+            sb_draw.rectangle([(0, ry + 14), (8, ry + row_h - 14)], fill=win_col)
 
-        crest_sz = 76
-        bxx = 30
+        crest_sz = 70
+        bxx = 26
         by_ = ry + (row_h - crest_sz) // 2
         sq_crest = _load_squad_logo(config, inn.batting_team, crest_sz)
         if sq_crest is not None:
@@ -1646,7 +1727,7 @@ def render_outro_card(
                 width=2,
             )
             init = _innings_monogram(inn)
-            f_init = _load_font(config, 23 if len(init) >= 3 else 26, "extrabold")
+            f_init = _load_font(config, 21 if len(init) >= 3 else 24, "extrabold")
             itw, ith, _ = _measure_tracked(sb_draw, init, f_init)
             _draw_text_top(
                 sb_draw,
@@ -1658,128 +1739,190 @@ def render_outro_card(
             )
 
         score_str, sub_sc = _format_innings_score_pair(inn, uppercase=False)
-        f_sc = _load_font(config, 74, "black")
+        f_sc = _load_font(config, 66, "black")
         sc_w, sc_h, _ = _measure_tracked(sb_draw, score_str, f_sc)
         sc_col = _hex_rgba(c.gold_soft if is_gscc else c.pure_white)
-        _draw_text_top(sb_draw, bw - 34 - sc_w, ry + 24, score_str, f_sc, sc_col)
+        _draw_text_top(sb_draw, bw - 30 - sc_w, ry + 20, score_str, f_sc, sc_col)
 
-        f_sub = _load_font(config, 21, "semibold")
+        f_sub = _load_font(config, 19, "semibold")
         ss_w, _, _ = _measure_tracked(sb_draw, sub_sc, f_sub)
-        _draw_text_top(sb_draw, bw - 34 - ss_w, ry + 24 + sc_h + 12, sub_sc, f_sub, _hex_rgba(c.muted_text))
+        _draw_text_top(sb_draw, bw - 30 - ss_w, ry + 20 + sc_h + 10, sub_sc, f_sub, _hex_rgba(c.muted_text))
 
-        tx = bxx + crest_sz + 24
-        max_name_w = bw - 34 - max(sc_w, ss_w) - tx - 24
-        f_tn = _fit_font(sb_draw, config, inn.batting_team, max(160, max_name_w), 36, 22, "extrabold")
+        tx = bxx + crest_sz + 20
+        max_name_w = bw - 30 - max(sc_w, ss_w) - tx - 20
+        f_tn = _fit_font(sb_draw, config, inn.batting_team, max(150, max_name_w), 34, 20, "extrabold")
         tn_col = _hex_rgba(c.gold_soft if is_gscc else c.pure_white)
         _, tn_h, _ = _measure_tracked(sb_draw, inn.batting_team, f_tn)
-        name_y = ry + (row_h - tn_h) // 2 - (12 if is_win else 0)
+        name_y = ry + (row_h - tn_h) // 2 - (10 if is_win else 0)
         _draw_text_top(sb_draw, tx, name_y, inn.batting_team, f_tn, tn_col)
         if is_win:
             _draw_text_top(
                 sb_draw,
                 tx,
-                name_y + tn_h + 10,
+                name_y + tn_h + 8,
                 "WINNER",
-                _load_font(config, 18, "extrabold"),
+                _load_font(config, 17, "extrabold"),
                 _hex_rgba(c.gold_accent if is_gscc else c.crimson_signal),
                 tracking=3,
             )
 
     img.alpha_composite(sb_panel, (bx, sb_y))
-    cur_y = sb_y + sb_h + 34
+    cur_y = sb_y + sb_h + 18
 
-    # 5. Player of the Match: prominent only for GSCC players, otherwise a small neutral line
+    # 5. Player of the Match
     performers = derive_standout_performers(match_info, clips, config)
     if match_info.player_of_match:
         if _potm_is_gscc(match_info, config, performers):
-            potm_h = 70
+            potm_h = 60
             potm_panel = _make_clipped_panel(
                 bw,
                 potm_h,
-                radius=16,
+                radius=15,
                 fill_top=_hex_rgba(c.surface_glass, 232),
                 outline=_hex_rgba(c.gold_bright, 170),
                 outline_width=2,
             )
             pd = ImageDraw.Draw(potm_panel)
-            f_tag = _load_font(config, 19, "black")
+            f_tag = _load_font(config, 17, "black")
             tag_txt = "PLAYER OF THE MATCH"
             ttw, tth, _ = _measure_tracked(pd, tag_txt, f_tag, tracking=2)
-            tag_pill = _make_clipped_panel(ttw + 28, 38, radius=10, fill_top=_hex_rgba(c.gold_soft, 255))
-            potm_panel.alpha_composite(tag_pill, (16, (potm_h - 38) // 2))
-            _draw_text_top(pd, 30, (potm_h - tth) // 2, tag_txt, f_tag, _hex_rgba(c.obsidian_deep), tracking=2)
-            nx = 16 + ttw + 28 + 22
-            f_pn = _fit_font(pd, config, match_info.player_of_match, max(160, bw - nx - 20), 32, 20, "extrabold")
+            tag_pill = _make_clipped_panel(ttw + 26, 34, radius=9, fill_top=_hex_rgba(c.gold_soft, 255))
+            potm_panel.alpha_composite(tag_pill, (14, (potm_h - 34) // 2))
+            _draw_text_top(pd, 27, (potm_h - tth) // 2, tag_txt, f_tag, _hex_rgba(c.obsidian_deep), tracking=2)
+            nx = 14 + ttw + 26 + 18
+            f_pn = _fit_font(pd, config, match_info.player_of_match, max(150, bw - nx - 18), 29, 19, "extrabold")
             _, pnh, _ = _measure_tracked(pd, match_info.player_of_match, f_pn)
             _draw_text_top(pd, nx, (potm_h - pnh) // 2, match_info.player_of_match, f_pn, _hex_rgba(c.pure_white))
             img.alpha_composite(potm_panel, (bx, cur_y))
-            cur_y += potm_h + 30
+            cur_y += potm_h + 18
         else:
-            f_small = _load_font(config, 21, "semibold")
+            f_small = _load_font(config, 20, "semibold")
             tag = "PLAYER OF THE MATCH:"
             tgw, tgh, _ = _measure_tracked(draw, tag, f_small, tracking=2)
             _draw_text_top(draw, bx + 4, cur_y, tag, f_small, _hex_rgba(c.muted_text), tracking=2)
-            _draw_text_top(draw, bx + 4 + tgw + 14, cur_y, match_info.player_of_match, f_small, _hex_rgba(c.warm_white, 235))
-            cur_y += tgh + 34
+            _draw_text_top(draw, bx + 4 + tgw + 12, cur_y, match_info.player_of_match, f_small, _hex_rgba(c.warm_white, 235))
+            cur_y += tgh + 20
 
-    # 6. GSCC standouts (bigger rows, same width as the scoreboard)
-    if performers and cur_y < 1180:
-        f_shdr = _load_font(config, 22, "extrabold")
+    # Reserve space if Sponsor / Interim Sponsor CTA will render below Standouts
+    has_sponsor_box = (
+        config.platinum_sponsor.is_active
+        or any(g.is_active for g in config.gold_sponsors)
+        or config.sponsor_cta.enabled
+    )
+    standouts_max_bot = 1235 if has_sponsor_box else 1355
+
+    # 6. GSCC standouts
+    if performers and cur_y < standouts_max_bot - 90:
+        f_shdr = _load_font(config, 19, "extrabold")
         _, sh_h = _draw_text_top(draw, bx + 4, cur_y, "GSCC STANDOUTS", f_shdr, _hex_rgba(c.gold_soft), tracking=5)
-        cur_y += sh_h + 18
+        cur_y += sh_h + 10
 
-        p_row_h = 84
-        max_rows = min(3, max(1, (1350 - cur_y) // (p_row_h + 4)))
+        p_row_h = 68
+        max_rows = min(3, max(1, (standouts_max_bot - cur_y) // (p_row_h + 2)))
         shown = performers[:max_rows]
-        st_h = len(shown) * p_row_h + 12
+        st_h = len(shown) * p_row_h + 8
         st_panel = _make_clipped_panel(
             bw,
             st_h,
-            radius=22,
+            radius=20,
             fill_top=_hex_rgba(c.surface_glass, 232),
             fill_bot=_hex_rgba(c.obsidian_deep, 240),
             outline=_hex_rgba(c.gold_accent, 115),
             outline_width=1,
         )
         sd = ImageDraw.Draw(st_panel)
-        f_role = _load_font(config, 19, "black")
-        f_stat = _load_font(config, 32, "extrabold")
+        f_role = _load_font(config, 17, "black")
+        f_stat = _load_font(config, 29, "extrabold")
 
         for i, perf in enumerate(shown):
-            ry = 6 + i * p_row_h
+            ry = 4 + i * p_row_h
             if i > 0:
-                sd.line([(24, ry), (bw - 24, ry)], fill=_hex_rgba(c.gold_accent, 45), width=1)
+                sd.line([(20, ry), (bw - 20, ry)], fill=_hex_rgba(c.gold_accent, 45), width=1)
 
             role, pname, pstat = _parse_performer_row(perf)
             role_bg = c.crimson_signal if role == "BOWL" else c.gold_soft
             role_fg = c.pure_white if role == "BOWL" else c.obsidian_deep
-            rb_w, rb_h = 92, 36
-            rb = _make_clipped_panel(rb_w, rb_h, radius=10, fill_top=_hex_rgba(role_bg, 245))
-            st_panel.alpha_composite(rb, (24, ry + (p_row_h - rb_h) // 2))
+            rb_w, rb_h = 86, 32
+            rb = _make_clipped_panel(rb_w, rb_h, radius=9, fill_top=_hex_rgba(role_bg, 245))
+            st_panel.alpha_composite(rb, (20, ry + (p_row_h - rb_h) // 2))
             rtw, rth, _ = _measure_tracked(sd, role, f_role, tracking=1)
-            _draw_text_top(sd, 24 + (rb_w - rtw) / 2, ry + (p_row_h - rth) / 2, role, f_role, _hex_rgba(role_fg), tracking=1)
+            _draw_text_top(sd, 20 + (rb_w - rtw) / 2, ry + (p_row_h - rth) / 2, role, f_role, _hex_rgba(role_fg), tracking=1)
 
             stat_w = 0
             if pstat:
                 stw, sth, _ = _measure_tracked(sd, pstat, f_stat)
-                _draw_text_top(sd, bw - 28 - stw, ry + (p_row_h - sth) / 2, pstat, f_stat, _hex_rgba(c.gold_soft))
-                stat_w = stw + 24
+                _draw_text_top(sd, bw - 24 - stw, ry + (p_row_h - sth) / 2, pstat, f_stat, _hex_rgba(c.gold_soft))
+                stat_w = stw + 20
 
-            nx = 24 + rb_w + 24
-            avail_nw = max(140, bw - nx - 28 - stat_w)
-            f_nm = _fit_font(sd, config, pname, avail_nw, 34, 20, "bold")
+            nx = 20 + rb_w + 20
+            avail_nw = max(130, bw - nx - 24 - stat_w)
+            f_nm = _fit_font(sd, config, pname, avail_nw, 30, 19, "bold")
             _, nm_h, _ = _measure_tracked(sd, pname, f_nm)
             _draw_text_top(sd, nx, ry + (p_row_h - nm_h) / 2, pname, f_nm, _hex_rgba(c.pure_white))
 
         img.alpha_composite(st_panel, (bx, cur_y))
-        cur_y += st_h
+        cur_y += st_h + 16
 
-    # 7. Crisp footer strictly inside IG safe zone (always clears the Standouts box!)
-    f_foot = _load_font(config, 23, "bold")
-    foot_y = min(1448, max(1410, cur_y + 28))
+    # 7. Sponsor lockup OR Interim 'SPONSORSHIPS OPEN' CTA pill
+    if has_sponsor_box and cur_y < 1365:
+        sp_h = 86
+        is_plat = config.platinum_sponsor.is_active
+        sp_panel = _make_clipped_panel(
+            bw,
+            sp_h,
+            radius=18,
+            fill_top=_hex_rgba("#181C26" if is_plat else "#1A1412", 242),
+            fill_bot=_hex_rgba("#0E1016" if is_plat else "#100C0B", 248),
+            outline=_hex_rgba("#E2E8F0" if is_plat else c.gold_bright, 185),
+            outline_width=2,
+        )
+        spd = ImageDraw.Draw(sp_panel)
+        if is_plat:
+            plat = config.platinum_sponsor
+            lp_x = 18
+            logo_p = config.resolve_optional_logo(plat.logo_path)
+            if logo_p:
+                sp_im = _load_image_crest(logo_p, 150, 44)
+                if sp_im:
+                    pill_bg_im = _make_clipped_panel(sp_im.width + 24, 54, radius=10, fill_top=(250, 247, 242, 245))
+                    pill_bg_im.alpha_composite(sp_im, (12, (54 - sp_im.height) // 2))
+                    sp_panel.alpha_composite(pill_bg_im, (18, (sp_h - 54) // 2))
+                    lp_x = 18 + sp_im.width + 24 + 18
+            _draw_text_top(spd, lp_x, 18, "MATCH HIGHLIGHTS PRESENTED BY", _load_font(config, 16, "extrabold"), _hex_rgba("#E2E8F0"), tracking=2)
+            extra = f"  •  {plat.handle}" if plat.handle else (f"  •  {plat.subtitle}" if plat.subtitle else "")
+            lbl = (plat.name or "Official Partner") + extra
+            f_sn = _fit_font(spd, config, lbl, max(160, bw - lp_x - 18), 23, 17, "extrabold")
+            _draw_text_top(spd, lp_x, 44, lbl, f_sn, _hex_rgba(c.pure_white))
+        elif any(g.is_active for g in config.gold_sponsors):
+            names = "  •  ".join((g.name or g.handle) for g in config.gold_sponsors if g.is_active)
+            _draw_text_top(spd, 20, 18, "OFFICIAL GOLD PARTNERS", _load_font(config, 16, "extrabold"), _hex_rgba(c.gold_soft), tracking=2)
+            f_gn = _fit_font(spd, config, names, bw - 40, 23, 17, "bold")
+            _draw_text_top(spd, 20, 44, names, f_gn, _hex_rgba(c.pure_white))
+        else:
+            cta = config.sponsor_cta
+            f_b = _load_font(config, 17, "black")
+            bt = cta.badge or "SPONSORSHIPS OPEN"
+            btw_, bth_, _ = _measure_tracked(spd, bt, f_b, tracking=1)
+            bpw = btw_ + 28
+            bp = _make_clipped_panel(bpw, 38, radius=11, fill_top=_hex_rgba(c.gold_soft, 255), fill_bot=_hex_rgba(c.gold_accent, 255))
+            sp_panel.alpha_composite(bp, (18, (sp_h - 38) // 2))
+            _draw_text_top(spd, 32, (sp_h - bth_) // 2, bt, f_b, _hex_rgba(c.obsidian_deep), tracking=1)
+            tx_ = 18 + bpw + 18
+            avail_ = max(160, bw - tx_ - 18)
+            f_ch = _fit_font(spd, config, cta.headline, avail_, 22, 17, "extrabold")
+            _draw_text_top(spd, tx_, 18, cta.headline, f_ch, _hex_rgba(c.pure_white))
+            if cta.subtext:
+                f_cs = _fit_font(spd, config, cta.subtext, avail_, 17, 14, "semibold")
+                _draw_text_top(spd, tx_, 48, cta.subtext, f_cs, _hex_rgba(c.gold_soft))
+        img.alpha_composite(sp_panel, (bx, cur_y))
+        cur_y += sp_h
+
+    # 8. Crisp footer strictly inside IG safe zone
+    f_foot = _load_font(config, 21, "bold")
+    foot_y = min(1450, max(1386, cur_y + 20))
     _draw_centered_top(
         draw,
-        cx,
+        cx_bot,
         foot_y,
         f"FOLLOW {config.instagram_handle}   •   {config.website}",
         f_foot,
@@ -1789,4 +1932,275 @@ def render_outro_card(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(out_path)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# 5. PLAYER OF THE MATCH (POTM) PROFILE RESOLVER & PILLOW HERO FALLBACK
+# ---------------------------------------------------------------------------
+
+
+def _name_variants(player_name: str) -> tuple[str, list[str]]:
+    clean = re.sub(r"[^a-z0-9\s]", " ", (player_name or "").lower())
+    parts = [p for p in clean.split() if p]
+    if not parts:
+        return "", []
+    full = " ".join(parts)
+    variants = [full]
+    if len(parts) >= 2:
+        first, last = parts[0], parts[-1]
+        variants.append(f"{first} {last[0]}")
+        variants.append(f"{first[0]} {last}")
+        if len(first) >= 5:
+            variants.append(first)
+    elif len(parts[0]) >= 4:
+        variants.append(parts[0])
+    return full, variants
+
+
+def _clip_matches_player(clip: ClipSpec, player_name: str) -> bool:
+    """Match a player's batting boundaries/milestones AND bowling/fielding wickets without false-matching opponents."""
+    full, variants = _name_variants(player_name)
+    if not full:
+        return False
+
+    def _has_any(blob: str) -> bool:
+        b = " " + re.sub(r"[^a-z0-9\s]", " ", (blob or "").lower()) + " "
+        return any(f" {v} " in b for v in variants)
+
+    if _has_any(clip.player_key):
+        return True
+
+    hero, _, _ = _decompose_clip_copy(clip)
+    if clip.event_type in {"four", "six", "fifty", "hundred", "winning_shot"}:
+        return _has_any(hero) or _has_any(clip.headline)
+
+    if clip.event_type == "wicket":
+        if not _is_run_out_clip(clip) and _has_any(hero):
+            return True
+        sub = clip.subtext or ""
+        # Check bowler ('b Name', 'c & b Name') and fielder ('c Name', 'st Name', 'run out (Name)')
+        for m in re.finditer(r"(?:\bb\s+|\bc\s*&\s*b\s+|\bc\s+|\bst\s+|run\s*out\s*\()([A-Za-z][A-Za-z\s.]{1,28})", sub, flags=re.IGNORECASE):
+            if _has_any(m.group(1)):
+                return True
+    return False
+
+
+def resolve_potm_profile(
+    match_info: MatchInfo,
+    clips: Sequence[ClipSpec],
+    config: ClubConfig,
+    player_override: str | None = None,
+) -> tuple[str, list[ClipSpec], list[dict[str, str]], str]:
+    """Resolve (player_name, matched_clips, stat_cols, summary_label) for a POTM / Hero Player Reel."""
+    usable = [c for c in clips if c.status not in {"missing_in_video", "bulk_jump"} and c.duration_sec >= 1.5]
+    enabled = [c for c in usable if c.enabled]
+    performers = derive_standout_performers(match_info, enabled or usable, config)
+
+    target = (player_override or "").strip()
+    if not target and match_info.player_of_match and _potm_is_gscc(match_info, config, performers):
+        target = match_info.player_of_match.strip()
+    if not target and performers:
+        _, nm, _ = _parse_performer_row(performers[0])
+        target = nm.strip()
+    if not target and (enabled or usable):
+        hero, _, _ = _decompose_clip_copy((enabled or usable)[0])
+        target = hero.strip() or "GSCC Standout"
+
+    # Prefer enabled clips first; if fewer than 2 matched, also include valid cut_for_budget clips for that player!
+    matched = [c for c in enabled if _clip_matches_player(c, target)]
+    if len(matched) < 2:
+        extra = [c for c in usable if c not in matched and _clip_matches_player(c, target)]
+        matched = sorted(matched + extra, key=lambda c: (c.innings_number, c.clip_id))
+
+    # Build rich batting + bowling stat columns from MatchInfo.top_performers & matched clips
+    bat_stat = ""
+    bowl_stat = ""
+    for p in list(match_info.top_performers) + performers:
+        role, nm, st = _parse_performer_row(p)
+        _, vars_ = _name_variants(target)
+        nm_norm = " " + re.sub(r"[^a-z0-9\s]", " ", nm.lower()) + " "
+        if any(f" {v} " in nm_norm for v in vars_):
+            if role == "BOWL" and not bowl_stat:
+                bowl_stat = st
+            elif role == "BAT" and not bat_stat:
+                bat_stat = st
+
+    wkts = sum(1 for c in matched if c.event_type == "wicket")
+    fours = sum(1 for c in matched if c.event_type == "four")
+    sixes = sum(1 for c in matched if c.event_type == "six")
+    best_bat_runs = 0
+    best_bat_badge = ""
+    for c in matched:
+        if c.event_type in {"four", "six", "fifty", "hundred", "winning_shot"}:
+            _, sb, _ = _decompose_clip_copy(c)
+            m = re.match(r"^(\d+)", sb or "")
+            if m and int(m.group(1)) > best_bat_runs:
+                best_bat_runs = int(m.group(1))
+                best_bat_badge = sb
+
+    if not bat_stat and best_bat_badge:
+        bat_stat = best_bat_badge
+    elif not bat_stat and (fours or sixes):
+        bits = ([f"{sixes}x6"] if sixes else []) + ([f"{fours}x4"] if fours else [])
+        bat_stat = " • ".join(bits)
+    if not bowl_stat and wkts > 0:
+        bowl_stat = f"{wkts} WKT{'' if wkts == 1 else 'S'}"
+
+    stat_cols: list[dict[str, str]] = []
+    summary_parts: list[str] = []
+    if bowl_stat:
+        m_fig = re.match(r"^(\d+/\d+)\s*(?:\(([^)]+)\))?", bowl_stat)
+        if m_fig:
+            big = m_fig.group(1)
+            ov_lbl = f"BOWLING ({m_fig.group(2).upper()})" if m_fig.group(2) else "BOWLING SPELL"
+        else:
+            big = bowl_stat.upper()
+            ov_lbl = "WITH THE BALL"
+        sub_b = f"{wkts} wicket clip{'' if wkts == 1 else 's'} in reel" if wkts else "Key wickets"
+        stat_cols.append({"big": big, "label": ov_lbl, "sub": sub_b})
+        summary_parts.append(bowl_stat)
+
+    if bat_stat:
+        m_bat = re.match(r"^(\d+\*?)\s*(?:\(([^)]+)\))?", bat_stat)
+        if m_bat:
+            big = m_bat.group(1)
+            bl_lbl = f"BATTING ({m_bat.group(2).upper()} BALLS)" if (m_bat.group(2) and m_bat.group(2).strip().isdigit()) else (f"BATTING ({m_bat.group(2).upper()})" if m_bat.group(2) else "WITH THE BAT")
+        else:
+            big = bat_stat.upper()
+            bl_lbl = "BOUNDARIES"
+        bnd_bits = ([f"{sixes}x6"] if sixes else []) + ([f"{fours}x4"] if fours else [])
+        sub_bt = "  •  ".join(bnd_bits) if bnd_bits else "Match-winning knock"
+        stat_cols.append({"big": big, "label": bl_lbl, "sub": sub_bt})
+        summary_parts.append(bat_stat)
+
+    if len(stat_cols) == 1:
+        head_out, _ = _result_headline(match_info, config, clips=clips)
+        persp = _gscc_perspective(match_info, config)
+        if persp == "win" and head_out.startswith("WON BY "):
+            short_res = head_out.replace("WICKETS", "WKTS").replace("WICKET", "WKT")
+            stat_cols.append({"big": short_res.replace("WON BY ", "WON "), "label": "MATCH IMPACT", "sub": match_info.gscc_team})
+
+    if not stat_cols:
+        stat_cols.append({"big": "MVP", "label": "STANDOUT PERFORMANCE", "sub": match_info.gscc_team})
+
+    summary_label = " & ".join(summary_parts) if summary_parts else "Player of the Match"
+    return target, matched, stat_cols, summary_label
+
+
+def render_potm_intro_card(
+    match_info: MatchInfo,
+    config: ClubConfig,
+    out_path: Path,
+    *,
+    player_name: str,
+    stat_cols: Sequence[dict[str, str]],
+    photo_path: Path | None = None,
+    kicker: str = "",
+) -> Path:
+    """Static Pillow fallback for the POTM Player Photo Hero Card + 1:1 Cover."""
+    w = config.width
+    cx = w // 2
+    bx = max(TOP_BAR_X, config.safe_left_x)
+    bw = w - 2 * bx  # 888px
+    c = config.colors
+    tname = "" if match_info.is_derby else match_info.gscc_team
+    sq_accent, _ = config.squad_theme(tname)
+    rim_hex = _blend_hex(c.gold_bright, sq_accent, 0.5)
+
+    img = _make_stadium_canvas(config, transparent_scrim=False, mood="intro", team_name=tname, watermark=True)
+    card_panel = _make_clipped_panel(
+        bw,
+        1150,
+        radius=36,
+        fill_top=_hex_rgba("#181210", 238),
+        fill_bot=_hex_rgba("#0E0B0A", 246),
+        outline=_hex_rgba(rim_hex, 215),
+        outline_width=3,
+    )
+    img.alpha_composite(card_panel, (bx, 228))
+    draw = ImageDraw.Draw(img)
+
+    crest_bot = _composite_crest_lockup(img, match_info, config, cx, 262, 96)
+    f_pill = _load_font(config, 22, "black")
+    pill_txt = "PLAYER OF THE MATCH"
+    ptw, pth, _ = _measure_tracked(draw, pill_txt, f_pill, tracking=3)
+    pw, ph = ptw + 64, pth + 22
+    pill = _make_clipped_panel(pw, ph, radius=ph // 2, fill_top=_hex_rgba(c.gold_soft, 255), fill_bot=_hex_rgba(c.gold_accent, 255))
+    py = crest_bot + 22
+    img.alpha_composite(pill, (cx - pw // 2, py))
+    _draw_centered_top(draw, cx, py + (ph - pth) // 2, pill_txt, f_pill, _hex_rgba(c.obsidian_deep), tracking=3)
+
+    # Circular gold-rimmed player portrait medallion (380x380)
+    ring_d = 380
+    ring_x, ring_y = cx - ring_d // 2, py + ph + 28
+    draw.ellipse([(ring_x - 7, ring_y - 7), (ring_x + ring_d + 7, ring_y + ring_d + 7)], fill=_hex_rgba(rim_hex, 255))
+    draw.ellipse([(ring_x, ring_y), (ring_x + ring_d, ring_y + ring_d)], fill=_hex_rgba("#1E1715", 255))
+
+    placed_photo = False
+    if photo_path and photo_path.exists():
+        try:
+            src_p = Image.open(photo_path).convert("RGBA")
+            scale = max(ring_d / src_p.width, ring_d / src_p.height)
+            nw, nh = int(round(src_p.width * scale)), int(round(src_p.height * scale))
+            src_p = src_p.resize((nw, nh), Image.Resampling.LANCZOS)
+            crop_x = (nw - ring_d) // 2
+            crop_y = min(max(0, int((nh - ring_d) * 0.22)), max(0, nh - ring_d))
+            src_p = src_p.crop((crop_x, crop_y, crop_x + ring_d, crop_y + ring_d))
+            circ_mask = Image.new("L", (ring_d, ring_d), 0)
+            ImageDraw.Draw(circ_mask).ellipse([(4, 4), (ring_d - 5, ring_d - 5)], fill=255)
+            img.paste(src_p, (ring_x, ring_y), circ_mask)
+            placed_photo = True
+        except Exception:
+            placed_photo = False
+
+    if not placed_photo:
+        fb = _load_squad_logo(config, tname, int(ring_d * 0.68)) or _load_club_logo(config, int(ring_d * 0.68))
+        img.alpha_composite(fb, (cx - fb.width // 2, ring_y + (ring_d - fb.height) // 2))
+
+    y = ring_y + ring_d + 30
+    f_nm = _fit_font(draw, config, player_name.upper(), bw - 80, 58, 32, "black")
+    y = _draw_centered_top(draw, cx, y, player_name.upper(), f_nm, _hex_rgba(c.pure_white))
+
+    opp = match_info.opponent_team or ""
+    mline = f"{match_info.gscc_team}  •  vs {opp}" if opp else match_info.title
+    f_ml = _fit_font(draw, config, mline, bw - 80, 26, 18, "bold")
+    y = _draw_centered_top(draw, cx, y + 12, mline, f_ml, _hex_rgba(c.gold_soft))
+
+    # Stat box
+    st_w, st_h = bw - 84, 176
+    st_x, st_y = cx - st_w // 2, y + 28
+    st_panel = _make_clipped_panel(
+        st_w, st_h, radius=24, fill_top=_hex_rgba("#0E0B0A", 242), outline=_hex_rgba(c.gold_accent, 175), outline_width=2
+    )
+    img.alpha_composite(st_panel, (st_x, st_y))
+    cols = list(stat_cols[:2]) or [{"big": "POTM", "label": "MATCH WINNER", "sub": ""}]
+    col_w = st_w // len(cols)
+    for idx, sc in enumerate(cols):
+        ccx = st_x + idx * col_w + col_w // 2
+        if idx > 0:
+            draw.line([(st_x + idx * col_w, st_y + 26), (st_x + idx * col_w, st_y + st_h - 26)], fill=_hex_rgba(c.gold_accent, 90), width=2)
+        f_b = _fit_font(draw, config, sc["big"], col_w - 36, 60, 34, "black")
+        by_end = _draw_centered_top(draw, ccx, st_y + 24, sc["big"], f_b, _hex_rgba(c.gold_soft))
+        if sc.get("label"):
+            f_l = _fit_font(draw, config, sc["label"], col_w - 28, 20, 15, "extrabold")
+            ly_end = _draw_centered_top(draw, ccx, by_end + 10, sc["label"], f_l, _hex_rgba(c.pure_white))
+        else:
+            ly_end = by_end
+        if sc.get("sub"):
+            f_s = _fit_font(draw, config, sc["sub"], col_w - 28, 18, 14, "medium")
+            _draw_centered_top(draw, ccx, ly_end + 6, sc["sub"], f_s, _hex_rgba(c.muted_text))
+
+    if kicker:
+        f_k = _fit_font(draw, config, kicker, bw - 100, 20, 15, "extrabold", tracking=2)
+        _draw_centered_top(draw, cx, st_y + st_h + 26, kicker, f_k, _hex_rgba(c.gold_soft), tracking=2)
+
+    f_foot = _load_font(config, 22, "bold")
+    _draw_centered_top(draw, cx, 1418, f"{config.instagram_handle}   •   {config.website}", f_foot, _hex_rgba(c.gold_soft))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.suffix.lower() in {".jpg", ".jpeg"}:
+        img.convert("RGB").save(out_path, quality=92, optimize=True)
+    else:
+        img.convert("RGB").save(out_path)
     return out_path

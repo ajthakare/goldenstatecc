@@ -13,6 +13,20 @@ club:
     bulls: "assets/logos/gscc_bulls.png"
     thundercats: "assets/logos/gscc_thundercats.png"
     bears: "assets/logos/gscc_bears.png"
+  # 80% GSCC Maroon/Gold club DNA + 20% per-squad signature rim accent & ambient glow
+  squad_themes:
+    tigers:
+      accent: "#F59E0B"
+      glow: "#7C2D12"
+    bulls:
+      accent: "#EF4444"
+      glow: "#4C111B"
+    thundercats:
+      accent: "#C084FC"
+      glow: "#3B1554"
+    bears:
+      accent: "#4ADE80"
+      glow: "#143824"
   font_variable_path: "assets/fonts/Inter-Variable.woff2"
   font_regular_path: "assets/fonts/Inter-Regular.ttf"
   font_bold_path: "assets/fonts/Inter-Bold.ttf"
@@ -131,12 +145,13 @@ render:
   width: 1080
   height: 1920
   fps: 30
-  # Strict Instagram Reels Safe Zone layout
+  # Strict Instagram Reels Safe Zone layout (96px horizontal inset prevents 19.5:9 full-screen left/right bezel clipping)
   video_y: 520
   video_width: 1080
   video_height: 608
   safe_top_y: 220
   safe_bottom_y: 1480
+  safe_left_x: 96
   safe_right_x: 910
   # auto = detect where the action is once per match (cached in framing.json) and use a bigger cropped video band
   # full = always show the whole 16:9 frame
@@ -157,3 +172,21 @@ render:
   video_bitrate: "8M"
   crf: 18
   audio_bitrate: "192k"
+
+# Sponsorship & Interim Partnership CTA (1-line toggle: set sponsor_cta.enabled: false or populate sponsors when signed)
+sponsor_cta:
+  enabled: true
+  badge: "SPONSORSHIPS OPEN"
+  headline: "Partner with GSCC in 2027!"
+  subtext: "Put your brand on 60+ Bay Area Reels • DM @goldenstate_cc"
+  caption_line: "🤝 Partner with GSCC in 2027! Put your Bay Area brand on 60+ HD match reels — DM @goldenstate_cc or visit goldenstatecc.org"
+
+sponsors:
+  # Platinum Title Partner: featured on Intro + Cover, Innings Break, Full-Time Outro & Caption (overrides sponsor_cta when logo_path/name set)
+  platinum:
+    name: ""
+    subtitle: "Title Partner"
+    handle: ""
+    logo_path: ""
+  # Gold Official Partners: featured on Innings Break + Full-Time Outro Partner Bar & Caption
+  gold: []

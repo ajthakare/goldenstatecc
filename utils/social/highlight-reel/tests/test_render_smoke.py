@@ -21,7 +21,7 @@ from gscc_highlights.overlays import (
     render_outro_card,
 )
 from gscc_highlights.preview import generate_preview_sheet
-from gscc_highlights.renderer import _measure_integrated_lufs, render_reel
+from gscc_highlights.renderer import _measure_integrated_lufs, render_blitz_reel, render_potm_reel, render_reel
 from gscc_highlights.video_io import get_ffmpeg_paths, probe_video
 
 
@@ -98,6 +98,14 @@ def test_overlays_respect_instagram_safe_zones(tmp_path: Path):
     # Instagram lower-right buttons zone (x > safe_right_x, y >= video_y + video_height + 10) MUST be clear!
     right_buttons_zone = img.crop((cfg.safe_right_x + 1, cfg.video_y + cfg.video_height + 10, 1080, 1920))
     assert right_buttons_zone.getchannel("A").getbbox() is None
+
+    # 19.5:9 Full-Screen Phone Left/Right Bezel Zone (x < safe_left_x) MUST be clear above & below the video band!
+    left_top_bezel = img.crop((0, 0, cfg.safe_left_x - 2, cfg.video_y - 12))
+    left_bot_bezel = img.crop((0, cfg.video_y + cfg.video_height + 12, cfg.safe_left_x - 2, 1920))
+    right_top_bezel = img.crop((1080 - cfg.safe_left_x + 2, 0, 1080, cfg.video_y - 12))
+    assert left_top_bezel.getchannel("A").getbbox() is None
+    assert left_bot_bezel.getchannel("A").getbbox() is None
+    assert right_top_bezel.getchannel("A").getbbox() is None
 
     # Full v2 graphic suite renders cleanly at 1080x1920
     intro_ov = render_intro_overlay(info, cfg, tmp_path / "intro_ov.png", clips=[clip])
@@ -213,6 +221,27 @@ def test_render_smoke_innings_break_cover_and_per_clip_cache(tmp_path: Path):
     out2 = render_reel(reloaded, match_dir, cfg, output_path=tmp_path / "smoke_2_reel.mp4")
     assert out2.exists()
     assert cached_clip1.stat().st_mtime == mtime_before
+
+    # Matchday Pack outputs: 30s Explore Blitz + POTM Player Spotlight with custom player photo + matching cover!
+    player_photo = tmp_path / "sharan_portrait.png"
+    Image.new("RGB", (480, 600), (160, 35, 28)).save(player_photo)
+
+    blitz_out = render_blitz_reel(reloaded, match_dir, cfg, output_path=tmp_path / "smoke_blitz_reel.mp4", top_n=2)
+    b_probe = probe_video(blitz_out)
+    assert b_probe.width == 1080 and b_probe.height == 1920
+    assert b_probe.duration_sec <= 32.0
+
+    potm_out, potm_cov, potm_who, _ = render_potm_reel(
+        reloaded,
+        match_dir,
+        cfg,
+        photo_path=player_photo,
+        output_path=tmp_path / "smoke_potm_reel.mp4",
+    )
+    p_probe = probe_video(potm_out)
+    assert potm_who == "Sharan CK"
+    assert p_probe.width == 1080 and p_probe.height == 1920
+    assert potm_cov.exists() and Image.open(potm_cov).size == (1080, 1920)
 
 
 def test_hq_raw_cache_key_is_independent_of_clip_index():

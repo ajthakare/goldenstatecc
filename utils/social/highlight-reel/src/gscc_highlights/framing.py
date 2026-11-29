@@ -24,10 +24,13 @@ import numpy as np
 from gscc_highlights.config import ClubConfig
 from gscc_highlights.models import ClipSpec, ProjectManifest, VideoPart
 
-# Shared lower-callout-card geometry (overlays + renderer + layout all agree on these).
-LOWER_CARD_X = 44
+# Shared card geometry (96px horizontal inset clears 19.5:9 full-screen phone bezels on left & right;
+# lower cards stop at x = 908 <= safe_right_x (910) to dodge Instagram's right-rail action buttons).
+TOP_BAR_X = 96
+TOP_BAR_W = 888  # x = 96..984 -> dead-centered on 540px!
+LOWER_CARD_X = 96
 LOWER_CARD_Y_OFFSET = 28  # legacy: gap below the video band
-LOWER_CARD_W = 862  # ends at x = 906 <= safe_right_x (910)
+LOWER_CARD_W = 812  # ends at x = 908 <= safe_right_x (910)
 LOWER_CARD_H = 262
 
 # Stacked layout (header -> video -> lower card -> progress bar), vertically centred in the safe zone.

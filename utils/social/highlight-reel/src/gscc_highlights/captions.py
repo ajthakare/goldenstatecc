@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from pathlib import Path
+from typing import Sequence
 
 from gscc_highlights.config import ClubConfig
 from gscc_highlights.models import ClipSpec, ProjectManifest
 from gscc_highlights.overlays import (
+    _clean_series,
     _format_overs_display,
     _gscc_perspective,
-    _parse_performer_row,
-    _clean_series,
     derive_standout_performers,
 )
 
@@ -25,14 +24,17 @@ def _margin(result_text: str) -> tuple[str, str]:
     return (m.group("w").strip(), m.group("m").strip()) if m else ("", "")
 
 
-def _title_line(mi, config: ClubConfig) -> str:
+def _title_line(mi, config: ClubConfig, standouts: Sequence[str] | None = None) -> str:
     persp = _gscc_perspective(mi, config)
     winner, margin = _margin(mi.result_text)
     us, them = mi.gscc_team, mi.opponent_team
     if persp == "win" and margin:
         return f"🏆 {us} beat {them} by {margin}!"
     if persp == "loss" and margin:
-        return f"💪 {us} fell just short against {them} — {winner} won by {margin}."
+        hero = " ".join(standouts[0].split()) if standouts else ""
+        if hero:
+            return f"💪 Tough fight from {us} ({hero}) — {winner} won by {margin}."
+        return f"💪 {us} battled hard against {them} — {winner} won by {margin}."
     if (mi.result_text or "").strip():
         return f"🏏 {mi.result_text.strip()}"
     return f"🏏 {mi.title} — match highlights"
@@ -41,25 +43,12 @@ def _title_line(mi, config: ClubConfig) -> str:
 def _scores_line(mi) -> str:
     parts = []
     for inn in sorted(mi.innings, key=lambda i: i.innings_number)[:2]:
-        parts.append(f"{inn.batting_team} {inn.runs}/{inn.wickets} ({_format_overs_display(inn.overs_text).replace(' ov', '')})")
+        ov = _format_overs_display(inn.overs_text).replace(" ov", "")
+        if inn.wickets >= 10:
+            parts.append(f"{inn.batting_team} {inn.runs} all out ({ov})")
+        else:
+            parts.append(f"{inn.batting_team} {inn.runs}/{inn.wickets} ({ov})")
     return "📊 " + "  •  ".join(parts) if parts else ""
-
-
-def _moments_line(clips: list[ClipSpec]) -> str:
-    c = Counter(cl.event_type for cl in clips if cl.enabled)
-    bits = []
-    for key, one, many in (
-        ("hundred", "century", "centuries"),
-        ("fifty", "fifty", "fifties"),
-        ("six", "six", "sixes"),
-        ("four", "four", "fours"),
-        ("wicket", "wicket", "wickets"),
-    ):
-        if c[key]:
-            bits.append(f"{c[key]} {one if c[key] == 1 else many}")
-    if c["winning_shot"]:
-        bits.append("the winning shot")
-    return "🎬 In this reel: " + "  •  ".join(bits) if bits else ""
 
 
 def _full_video_line(manifest: ProjectManifest) -> str:
@@ -69,6 +58,27 @@ def _full_video_line(manifest: ProjectManifest) -> str:
         if url.startswith("http"):
             url = re.sub(r"([?&])(t|start)=[^&#]*&?", r"\1", url).rstrip("?&")
             return f"▶️ Full match: {url}"
+    return ""
+
+
+def _sponsor_line(config: ClubConfig) -> str:
+    """Sponsor mention when active sponsors exist, else optional interim 'Sponsorships Open' CTA."""
+    plat = config.platinum_sponsor
+    golds = [g for g in config.gold_sponsors if g.is_active]
+    if plat.is_active or golds:
+        bits = []
+        if plat.is_active:
+            who = plat.handle.strip() or plat.name.strip()
+            if plat.handle.strip() and plat.name.strip() and plat.handle.strip().lower() != plat.name.strip().lower():
+                who = f"{plat.name.strip()} ({plat.handle.strip()})"
+            bits.append(who)
+        for g in golds:
+            bits.append(g.handle.strip() or g.name.strip())
+        joined = "  •  ".join(b for b in bits if b)
+        if joined:
+            return f"🤝 Presented by {joined}"
+    if config.sponsor_cta.enabled and config.sponsor_cta.caption_line.strip():
+        return config.sponsor_cta.caption_line.strip()
     return ""
 
 
@@ -90,14 +100,15 @@ def _hashtags(mi) -> str:
     return " ".join(out)
 
 
-def build_caption(manifest: ProjectManifest, config: ClubConfig) -> str:
+def build_caption(manifest: ProjectManifest, config: ClubConfig, *, prefix_header: str = "") -> str:
     mi = manifest.match_info
     clips = [c for c in manifest.clips if c.enabled]
-    lines = [_title_line(mi, config), ""]
+    perfs = derive_standout_performers(mi, clips, config)
+    first_line = prefix_header.strip() if prefix_header.strip() else _title_line(mi, config, standouts=perfs)
+    lines = [first_line, ""]
     sc = _scores_line(mi)
     if sc:
         lines.append(sc)
-    perfs = derive_standout_performers(mi, clips, config)
     if perfs:
         lines.append("⭐ Standouts: " + "  •  ".join(" ".join(p.split()) for p in perfs))
     link = _full_video_line(manifest)
@@ -108,6 +119,9 @@ def build_caption(manifest: ProjectManifest, config: ClubConfig) -> str:
         lines.append(f"📅 {meta}")
     if mi.venue:
         lines.append(f"📍 {mi.venue}")
+    sp_line = _sponsor_line(config)
+    if sp_line:
+        lines += ["", sp_line]
     lines += [
         "",
         f"Follow {config.instagram_handle} for every GSCC match 🏏",
@@ -118,8 +132,8 @@ def build_caption(manifest: ProjectManifest, config: ClubConfig) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def write_caption(manifest: ProjectManifest, config: ClubConfig, final_mp4: Path) -> Path:
+def write_caption(manifest: ProjectManifest, config: ClubConfig, final_mp4: Path, *, prefix_header: str = "") -> Path:
     stem = final_mp4.stem[:-5] if final_mp4.stem.endswith("_reel") else final_mp4.stem
     out = final_mp4.with_name(f"{stem}_caption.txt")
-    out.write_text(build_caption(manifest, config), encoding="utf-8")
+    out.write_text(build_caption(manifest, config, prefix_header=prefix_header), encoding="utf-8")
     return out

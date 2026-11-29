@@ -27,7 +27,7 @@ from gscc_highlights.ncca_parser import (
     load_ncca_source,
 )
 from gscc_highlights.preview import generate_preview_sheet
-from gscc_highlights.renderer import render_reel
+from gscc_highlights.renderer import render_blitz_reel, render_potm_reel, render_reel
 from gscc_highlights.selector import (
     effective_max_duration_sec,
     enforce_budget_on_clips,
@@ -568,7 +568,7 @@ def _cmd_render(args: argparse.Namespace) -> int:
     hq_url = getattr(args, "hq_url", None)
     cookies = getattr(args, "cookies_from_browser", None)
     hq_label = " + 1440p/1080p HQ clip fetch" if hq_enabled else ""
-    console.print(f"[bold]Rendering v5 9:16 Instagram Reel (per-clip cache{hq_label})...[/bold]")
+    console.print(f"[bold]Rendering v6 9:16 Instagram Reel (per-clip cache{hq_label})...[/bold]")
     final_mp4 = render_reel(
         manifest=manifest,
         match_dir=match_dir,
@@ -596,6 +596,50 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
     caption_path = write_caption(manifest, cfg, final_mp4)
     console.print(f"  Caption:    {caption_path}")
+
+    if getattr(args, "pack", False):
+        console.print("\n[bold cyan]Rendering Matchday Pack (30s Explore Blitz + POTM Player Reel)...[/bold cyan]")
+        blitz_mp4 = render_blitz_reel(
+            manifest,
+            match_dir,
+            cfg,
+            music_override=args.music,
+            no_cache=args.no_cache,
+            framing_mode=getattr(args, "framing", None),
+            hq_clips=hq_enabled,
+            hq_url_override=hq_url,
+            cookies_from_browser=cookies,
+        )
+        blitz_cap = write_caption(manifest, cfg, blitz_mp4, prefix_header=f"⚡ Top 5 Moments — {manifest.match_info.title}!")
+        b_probe = probe_video(blitz_mp4)
+        console.print(f"  [green]Blitz 30s Reel:[/green] {blitz_mp4} ({b_probe.duration_sec:.1f}s) | Caption: {blitz_cap}")
+
+        potm_photo = Path(args.potm_photo) if getattr(args, "potm_photo", None) else None
+        potm_mp4, potm_cov, potm_who, potm_sum = render_potm_reel(
+            manifest,
+            match_dir,
+            cfg,
+            photo_path=potm_photo,
+            player_override=getattr(args, "potm_player", None),
+            music_override=args.music,
+            no_cache=args.no_cache,
+            framing_mode=getattr(args, "framing", None),
+            hq_clips=hq_enabled,
+            hq_url_override=hq_url,
+            cookies_from_browser=cookies,
+        )
+        potm_cap = write_caption(
+            manifest,
+            cfg,
+            potm_mp4,
+            prefix_header=f"🏅 Player of the Match: {potm_who} ({potm_sum}) — {manifest.match_info.title}!",
+        )
+        p_probe = probe_video(potm_mp4)
+        console.print(
+            f"  [green]POTM Reel:[/green]      {potm_mp4} ({p_probe.duration_sec:.1f}s)\n"
+            f"  [green]POTM Cover:[/green]     {potm_cov}\n"
+            f"  [green]POTM Caption:[/green]   {potm_cap}"
+        )
 
     if args.cleanup:
         for vp in manifest.video_parts:
@@ -668,6 +712,62 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cleanup=args.cleanup,
     )
     return _cmd_render(render_ns)
+
+
+def _cmd_blitz(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    match_dir = _resolve_match_dir(args.match_dir, cfg)
+    manifest = ProjectManifest.load(match_dir / "clips.json")
+    out_path = _guarded_output(args.output, cfg)
+    console.print(f"[bold]Rendering Top-{args.top} Explore Blitz Reel (~30s)...[/bold]")
+    mp4 = render_blitz_reel(
+        manifest,
+        match_dir,
+        cfg,
+        output_path=out_path,
+        top_n=args.top,
+        music_override=args.music,
+        no_cache=args.no_cache,
+        hq_clips=getattr(args, "hq", True),
+    )
+    probed = probe_video(mp4)
+    cap_path = write_caption(manifest, cfg, mp4, prefix_header=f"⚡ Top {args.top} Moments — {manifest.match_info.title}!")
+    console.print(f"[bold green]Blitz Reel ready![/bold green] {mp4} ({probed.duration_sec:.1f}s)\n  Caption: {cap_path}")
+    return 0
+
+
+def _cmd_potm(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    match_dir = _resolve_match_dir(args.match_dir, cfg)
+    manifest = ProjectManifest.load(match_dir / "clips.json")
+    out_path = _guarded_output(args.output, cfg)
+    photo_p = Path(args.photo) if args.photo else None
+    console.print("[bold]Rendering Player of the Match Spotlight Reel + Photo Cover...[/bold]")
+    mp4, cov, who, summary = render_potm_reel(
+        manifest,
+        match_dir,
+        cfg,
+        photo_path=photo_p,
+        player_override=args.player,
+        output_path=out_path,
+        music_override=args.music,
+        no_cache=args.no_cache,
+        hq_clips=getattr(args, "hq", True),
+    )
+    probed = probe_video(mp4)
+    cap_path = write_caption(
+        manifest,
+        cfg,
+        mp4,
+        prefix_header=f"🏅 Player of the Match: {who} ({summary}) — {manifest.match_info.title}!",
+    )
+    console.print(
+        f"[bold green]POTM Reel ready![/bold green] {mp4} ({probed.duration_sec:.1f}s)\n"
+        f"  Player:    {who} ({summary})\n"
+        f"  Cover JPG: {cov}\n"
+        f"  Caption:   {cap_path}"
+    )
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -759,8 +859,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_ren.add_argument("--hq-url", default=None, help="Override YouTube URL for 1080p/1440p HQ clip fetch")
     sp_ren.add_argument("--cookies-from-browser", default=None, help="Browser cookies for HQ YouTube fetch (e.g. chrome, safari)")
+    sp_ren.add_argument("--pack", action="store_true", help="Also render the 30s Explore Blitz reel and 25s POTM Player Spotlight reel")
+    sp_ren.add_argument("--potm-photo", default=None, help="Player photo path for the POTM HyperFrames hero card & cover when using --pack")
+    sp_ren.add_argument("--potm-player", default=None, help="Override player name for the POTM spotlight reel when using --pack")
     sp_ren.add_argument("--cleanup", action="store_true", help="Delete cached source_part_*.mp4 after successful render")
     sp_ren.set_defaults(func=_cmd_render)
+
+    sp_blitz = sub.add_parser("blitz", help="Render a punchy ~30s Top-5 Explore Blitz reel from cached clips.json")
+    sp_blitz.add_argument("match_dir", help="Match slug or path to workspace/<match_slug>")
+    sp_blitz.add_argument("--top", type=int, default=5, help="Number of top moments to include (default: 5)")
+    sp_blitz.add_argument("--music", default=None, help="Override music track / custom path / 'none'")
+    sp_blitz.add_argument("--output", default=None, help="Custom output MP4 path")
+    sp_blitz.add_argument("--no-cache", action="store_true", help="Ignore cached segments")
+    sp_blitz.add_argument("--hq", action=argparse.BooleanOptionalAction, default=True, help="Enable 1080p/1440p HQ clip fetch")
+    sp_blitz.set_defaults(func=_cmd_blitz)
+
+    sp_potm = sub.add_parser("potm", help="Render a Player of the Match spotlight reel + HyperFrames player-photo cover")
+    sp_potm.add_argument("match_dir", help="Match slug or path to workspace/<match_slug>")
+    sp_potm.add_argument("--photo", default=None, help="Path to player photo (featured on HyperFrames POTM intro card + Cover JPG)")
+    sp_potm.add_argument("--player", default=None, help="Override player name (defaults to MatchInfo.player_of_match / top GSCC standout)")
+    sp_potm.add_argument("--music", default=None, help="Override music track / custom path / 'none'")
+    sp_potm.add_argument("--output", default=None, help="Custom output MP4 path")
+    sp_potm.add_argument("--no-cache", action="store_true", help="Ignore cached segments")
+    sp_potm.add_argument("--hq", action=argparse.BooleanOptionalAction, default=True, help="Enable 1080p/1440p HQ clip fetch")
+    sp_potm.set_defaults(func=_cmd_potm)
 
     sp_run = sub.add_parser("run", help="One-command prepare + render end-to-end")
     _add_ingest_args(sp_run)

@@ -38,6 +38,30 @@ class ClubColors:
 
 
 @dataclass
+class SponsorEntry:
+    name: str = ""
+    subtitle: str = ""
+    handle: str = ""
+    logo_path: str = ""
+
+    @property
+    def is_active(self) -> bool:
+        return bool(self.name.strip() or self.logo_path.strip())
+
+
+@dataclass
+class SponsorCtaConfig:
+    enabled: bool = True
+    badge: str = "SPONSORSHIPS OPEN"
+    headline: str = "Partner with GSCC in 2027!"
+    subtext: str = "Put your brand on 60+ Bay Area Reels • DM @goldenstate_cc"
+    caption_line: str = (
+        "🤝 Partner with GSCC in 2027! Put your Bay Area brand on 60+ HD match reels "
+        "— DM @goldenstate_cc or visit goldenstatecc.org"
+    )
+
+
+@dataclass
 class ClubConfig:
     repo_root: Path
     name: str = "Golden State Cricket Club"
@@ -52,6 +76,14 @@ class ClubConfig:
             "bulls": "assets/logos/gscc_bulls.png",
             "thundercats": "assets/logos/gscc_thundercats.png",
             "bears": "assets/logos/gscc_bears.png",
+        }
+    )
+    squad_themes: dict[str, dict[str, str]] = field(
+        default_factory=lambda: {
+            "tigers": {"accent": "#F59E0B", "glow": "#7C2D12"},
+            "bulls": {"accent": "#EF4444", "glow": "#4C111B"},
+            "thundercats": {"accent": "#C084FC", "glow": "#3B1554"},
+            "bears": {"accent": "#4ADE80", "glow": "#143824"},
         }
     )
     font_variable_path: Path = field(default_factory=lambda: Path("assets/fonts/Inter-Variable.woff2"))
@@ -150,6 +182,7 @@ class ClubConfig:
     video_height: int = 608
     safe_top_y: int = 220
     safe_bottom_y: int = 1480
+    safe_left_x: int = 96
     safe_right_x: int = 910
     # 'auto' = detect action position once per match and use a bigger cropped video band; 'full' = legacy full 16:9
     framing_mode: str = "auto"
@@ -169,10 +202,20 @@ class ClubConfig:
     video_bitrate: str = "8M"
     crf: int = 18
     audio_bitrate: str = "192k"
+    sponsor_cta: SponsorCtaConfig = field(default_factory=SponsorCtaConfig)
+    platinum_sponsor: SponsorEntry = field(default_factory=SponsorEntry)
+    gold_sponsors: list[SponsorEntry] = field(default_factory=list)
 
     def resolve(self, path: Path | str) -> Path:
         p = Path(path)
         return p.resolve() if p.is_absolute() else (self.repo_root / p).resolve()
+
+    def resolve_optional_logo(self, logo_path: str) -> Path | None:
+        s = (logo_path or "").strip()
+        if not s:
+            return None
+        p = self.resolve(s)
+        return p if p.exists() else None
 
     @property
     def workspace_root(self) -> Path:
@@ -194,25 +237,39 @@ class ClubConfig:
             return True
         return False
 
+    def squad_key(self, team_name: str) -> str | None:
+        norm = " ".join((team_name or "").lower().split())
+        if not norm or not self.is_gscc_team(team_name):
+            return None
+        if "tiger" in norm or norm == "gst":
+            return "tigers"
+        if "bull" in norm or norm == "gsb":
+            return "bulls"
+        if "thunder" in norm or "cat" in norm or norm == "gstc":
+            return "thundercats"
+        if "bear" in norm or norm == "gsbr":
+            return "bears"
+        return None
+
     def squad_logo_path(self, team_name: str) -> Path | None:
         """Resolve the specific GSCC squad crest path (Tigers/Bulls/ThunderCats/Bears) if available."""
-        norm = " ".join((team_name or "").lower().split())
-        if not norm:
-            return None
-        key: str | None = None
-        if "tiger" in norm or norm == "gst":
-            key = "tigers"
-        elif "bull" in norm or norm == "gsb":
-            key = "bulls"
-        elif "thunder" in norm or "cat" in norm or norm == "gstc":
-            key = "thundercats"
-        elif "bear" in norm or norm == "gsbr":
-            key = "bears"
+        key = self.squad_key(team_name)
         if key and key in self.squad_logos:
             candidate = self.resolve(self.squad_logos[key])
             if candidate.exists():
                 return candidate
         return None
+
+    def squad_theme(self, team_name: str) -> tuple[str, str]:
+        """Return (accent_hex, glow_hex) for a GSCC squad, falling back to club gold/crimson."""
+        key = self.squad_key(team_name)
+        if key and key in self.squad_themes:
+            entry = self.squad_themes[key]
+            return (
+                str(entry.get("accent") or self.colors.gold_accent),
+                str(entry.get("glow") or self.colors.crimson_glow),
+            )
+        return (self.colors.gold_accent, self.colors.crimson_glow)
 
 
 def load_config(config_path: Path | str | None = None) -> ClubConfig:
@@ -230,9 +287,44 @@ def load_config(config_path: Path | str | None = None) -> ClubConfig:
     sync = raw.get("sync", {})
     audio = raw.get("audio", {})
     render = raw.get("render", {})
+    sponsor_cta_raw = raw.get("sponsor_cta", {}) or {}
+    sponsors_raw = raw.get("sponsors", {}) or {}
 
     colors = ClubColors(**{k: v for k, v in colors_raw.items() if hasattr(ClubColors, k)})
     defaults = ClubConfig(repo_root)
+
+    plat_raw = sponsors_raw.get("platinum") or {}
+    platinum = SponsorEntry(
+        name=str(plat_raw.get("name", "")),
+        subtitle=str(plat_raw.get("subtitle", "Title Partner")),
+        handle=str(plat_raw.get("handle", "")),
+        logo_path=str(plat_raw.get("logo_path", "")),
+    ) if isinstance(plat_raw, dict) else SponsorEntry()
+
+    gold_list: list[SponsorEntry] = []
+    for g in (sponsors_raw.get("gold") or []):
+        if isinstance(g, dict):
+            entry = SponsorEntry(
+                name=str(g.get("name", "")),
+                subtitle=str(g.get("subtitle", "Official Partner")),
+                handle=str(g.get("handle", "")),
+                logo_path=str(g.get("logo_path", "")),
+            )
+            if entry.is_active:
+                gold_list.append(entry)
+
+    sponsor_cta = SponsorCtaConfig(
+        enabled=bool(sponsor_cta_raw.get("enabled", defaults.sponsor_cta.enabled)),
+        badge=str(sponsor_cta_raw.get("badge", defaults.sponsor_cta.badge)),
+        headline=str(sponsor_cta_raw.get("headline", defaults.sponsor_cta.headline)),
+        subtext=str(sponsor_cta_raw.get("subtext", defaults.sponsor_cta.subtext)),
+        caption_line=str(sponsor_cta_raw.get("caption_line", defaults.sponsor_cta.caption_line)),
+    )
+
+    squad_themes_merged = {k: dict(v) for k, v in defaults.squad_themes.items()}
+    for sk, sv in (club.get("squad_themes") or {}).items():
+        if isinstance(sv, dict):
+            squad_themes_merged[str(sk).lower()] = {**squad_themes_merged.get(str(sk).lower(), {}), **{str(a): str(b) for a, b in sv.items()}}
 
     cfg = ClubConfig(
         repo_root=repo_root,
@@ -243,6 +335,7 @@ def load_config(config_path: Path | str | None = None) -> ClubConfig:
         instagram_handle=club.get("instagram_handle", defaults.instagram_handle),
         logo_path=Path(club.get("logo_path", defaults.logo_path)),
         squad_logos=dict(club.get("squad_logos", defaults.squad_logos)),
+        squad_themes=squad_themes_merged,
         font_variable_path=Path(club.get("font_variable_path", defaults.font_variable_path)),
         font_regular_path=Path(club.get("font_regular_path", defaults.font_regular_path)),
         font_bold_path=Path(club.get("font_bold_path", defaults.font_bold_path)),
@@ -311,6 +404,7 @@ def load_config(config_path: Path | str | None = None) -> ClubConfig:
         video_height=int(render.get("video_height", defaults.video_height)),
         safe_top_y=int(render.get("safe_top_y", defaults.safe_top_y)),
         safe_bottom_y=int(render.get("safe_bottom_y", defaults.safe_bottom_y)),
+        safe_left_x=int(render.get("safe_left_x", defaults.safe_left_x)),
         safe_right_x=int(render.get("safe_right_x", defaults.safe_right_x)),
         framing_mode=str(render.get("framing_mode", defaults.framing_mode)),
         intro_backdrop=str(render.get("intro_backdrop", defaults.intro_backdrop)),
@@ -326,5 +420,8 @@ def load_config(config_path: Path | str | None = None) -> ClubConfig:
         video_bitrate=str(render.get("video_bitrate", defaults.video_bitrate)),
         crf=int(render.get("crf", defaults.crf)),
         audio_bitrate=str(render.get("audio_bitrate", defaults.audio_bitrate)),
+        sponsor_cta=sponsor_cta,
+        platinum_sponsor=platinum,
+        gold_sponsors=gold_list,
     )
     return cfg

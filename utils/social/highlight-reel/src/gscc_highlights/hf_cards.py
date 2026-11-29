@@ -30,6 +30,7 @@ from gscc_highlights.config import ClubConfig
 from gscc_highlights.models import ClipSpec, MatchInfo
 from gscc_highlights.overlays import (
     _format_innings_score_pair,
+    _gscc_perspective,
     _infer_max_balls,
     _innings_monogram,
     _intro_hook_text,
@@ -230,8 +231,49 @@ def render_card(
 # ---------------------------------------------------------------------------
 
 
-def _colors(config: ClubConfig) -> dict[str, str]:
-    return asdict(config.colors)
+def _colors(config: ClubConfig, mi: MatchInfo | None = None) -> dict[str, str]:
+    base = asdict(config.colors)
+    tname = "" if (mi is None or mi.is_derby) else mi.gscc_team
+    sq_accent, sq_glow = config.squad_theme(tname)
+    base["squad_accent"] = sq_accent
+    base["squad_glow"] = sq_glow
+    return base
+
+
+def _watermark_path(mi: MatchInfo, config: ClubConfig) -> Path | None:
+    if mi.is_derby:
+        return None
+    return config.squad_logo_path(mi.gscc_team)
+
+
+def _sponsor_payload(config: ClubConfig) -> dict[str, Any]:
+    plat = None
+    if config.platinum_sponsor.is_active:
+        p = config.platinum_sponsor
+        plat = {
+            "name": p.name,
+            "subtitle": p.subtitle,
+            "handle": p.handle,
+            "logo": config.resolve_optional_logo(p.logo_path),
+        }
+    golds = []
+    for g in config.gold_sponsors:
+        if g.is_active:
+            golds.append(
+                {
+                    "name": g.name,
+                    "subtitle": g.subtitle,
+                    "handle": g.handle,
+                    "logo": config.resolve_optional_logo(g.logo_path),
+                }
+            )
+    cta = {
+        "enabled": bool(config.sponsor_cta.enabled),
+        "badge": config.sponsor_cta.badge,
+        "headline": config.sponsor_cta.headline,
+        "subtext": config.sponsor_cta.subtext,
+    }
+    return {"platinum": plat, "gold": golds, "sponsorCta": cta}
 
 
 def _crest_paths(mi: MatchInfo, config: ClubConfig) -> list[Path]:
@@ -254,17 +296,26 @@ def _crest_paths(mi: MatchInfo, config: ClubConfig) -> list[Path]:
     return out
 
 
-def intro_card_data(mi: MatchInfo, config: ClubConfig) -> dict[str, Any]:
+def intro_card_data(
+    mi: MatchInfo,
+    config: ClubConfig,
+    clips: Sequence[ClipSpec] | None = None,
+    *,
+    pill_text: str | None = None,
+) -> dict[str, Any]:
     team_a, team_b = _split_match_teams(mi)
+    sp = _sponsor_payload(config)
     return {
-        "colors": _colors(config),
+        "colors": _colors(config, mi),
         "club": config.name.upper(),
         "crests": _crest_paths(mi, config),
+        "pill": pill_text or "MATCH HIGHLIGHTS",
         "teamA": team_a.upper(),
         "teamB": team_b.upper(),
         "meta": _meta_line(mi),
         "venue": mi.venue or "",
-        "hook": _intro_hook_text(mi, config),
+        "hook": _intro_hook_text(mi, config, clips=clips),
+        "platinum": sp["platinum"],
         "handle": config.instagram_handle,
         "website": config.website,
     }
@@ -274,8 +325,10 @@ def break_card_data(mi: MatchInfo, config: ClubConfig, clips: Sequence[ClipSpec]
     inn1 = next((i for i in mi.innings if i.innings_number == 1), None)
     bat1 = inn1.batting_team if inn1 else mi.gscc_team
     bat1_gscc = config.is_gscc_team(bat1)
+    sp = _sponsor_payload(config)
     data: dict[str, Any] = {
-        "colors": _colors(config),
+        "colors": _colors(config, mi),
+        "watermark": _watermark_path(mi, config),
         "handle": config.instagram_handle,
         "website": config.website,
         "team": bat1.upper(),
@@ -283,6 +336,8 @@ def break_card_data(mi: MatchInfo, config: ClubConfig, clips: Sequence[ClipSpec]
         "monogram": _innings_monogram(inn1, bat1),
         "score": "",
         "rows": [],
+        "platinum": sp["platinum"],
+        "gold": sp["gold"],
     }
     if inn1 and (inn1.runs > 0 or inn1.wickets > 0):
         target = inn1.runs + 1
@@ -311,8 +366,9 @@ def break_card_data(mi: MatchInfo, config: ClubConfig, clips: Sequence[ClipSpec]
 
 
 def outro_card_data(mi: MatchInfo, config: ClubConfig, clips: Sequence[ClipSpec] | None) -> dict[str, Any]:
-    head, context = _result_headline(mi, config)
+    head, context = _result_headline(mi, config, clips=clips)
     performers = derive_standout_performers(mi, clips, config)
+    sp = _sponsor_payload(config)
     innings = []
     for inn in mi.innings[:2]:
         score_str, sub_str = _format_innings_score_pair(inn, uppercase=False)
@@ -335,15 +391,48 @@ def outro_card_data(mi: MatchInfo, config: ClubConfig, clips: Sequence[ClipSpec]
         r, nm, st = _parse_performer_row(p)
         stand.append({"role": "BOWL" if r == "BOWL" else "BAT", "name": nm, "stat": st})
     return {
-        "colors": _colors(config),
+        "colors": _colors(config, mi),
+        "watermark": _watermark_path(mi, config),
         "handle": config.instagram_handle,
         "website": config.website,
         "crests": _crest_paths(mi, config),
-        "status": _outro_status_pill(mi),
+        "status": _outro_status_pill(mi, config),
+        "isLoss": _gscc_perspective(mi, config) == "loss",
         "headline": head,
         "context": context,
         "meta": _meta_line(mi),
         "innings": innings,
         "potm": potm,
         "standouts": stand,
+        "platinum": sp["platinum"],
+        "gold": sp["gold"],
+        "sponsorCta": sp["sponsorCta"],
+    }
+
+
+def potm_card_data(
+    mi: MatchInfo,
+    config: ClubConfig,
+    *,
+    player_name: str,
+    stat_cols: Sequence[dict[str, str]],
+    photo_path: Path | None = None,
+    kicker: str = "",
+) -> dict[str, Any]:
+    opp = mi.opponent_team or ""
+    mline = f"{mi.gscc_team}  •  vs {opp}" if opp else mi.title
+    fb_crest = config.squad_logo_path(mi.gscc_team) or config.resolve(config.logo_path)
+    return {
+        "colors": _colors(config, mi),
+        "watermark": _watermark_path(mi, config),
+        "crests": _crest_paths(mi, config),
+        "pill": "PLAYER OF THE MATCH",
+        "photo": photo_path if (photo_path and photo_path.exists()) else None,
+        "fallbackCrest": fb_crest if fb_crest.exists() else None,
+        "playerName": player_name,
+        "matchLine": mline,
+        "stats": list(stat_cols[:2]),
+        "kicker": kicker,
+        "handle": config.instagram_handle,
+        "website": config.website,
     }

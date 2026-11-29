@@ -19,6 +19,7 @@ from gscc_highlights.framing import (
 from gscc_highlights import hf_cards
 from gscc_highlights.models import ClipSpec, MatchInfo, ProjectManifest, VideoPart
 from gscc_highlights.overlays import (
+    _clean_series,
     derive_standout_performers,
     render_clip_backdrop,
     render_clip_lower_card,
@@ -27,10 +28,23 @@ from gscc_highlights.overlays import (
     render_intro_card,
     render_intro_overlay,
     render_outro_card,
+    render_potm_intro_card,
+    resolve_potm_profile,
 )
 from gscc_highlights.video_io import get_ffmpeg_paths, probe_video, resolve_hq_stream_url
 
-OVERLAY_SCHEMA_VERSION = "v5.0"
+OVERLAY_SCHEMA_VERSION = "v6.0"
+
+
+def _sponsor_fingerprint(config: ClubConfig) -> tuple:
+    p = config.platinum_sponsor
+    golds = tuple((g.name, g.handle, g.logo_path) for g in config.gold_sponsors if g.is_active)
+    cta = config.sponsor_cta
+    return (
+        (p.name, p.subtitle, p.handle, p.logo_path) if p.is_active else None,
+        golds,
+        (cta.enabled, cta.badge, cta.headline, cta.subtext),
+    )
 
 
 def _supports_videotoolbox(ffmpeg: str) -> bool:
@@ -432,13 +446,14 @@ def _render_single_clip(
             f"boxblur=7:2,scale={w}:{h},eq=brightness=-0.28:contrast=1.08:saturation=0.32[bg];"
         )
         base_overlay = f"[bg][fg]overlay=0:{vy}[comp0];"
+    card_x = max(LOWER_CARD_X, config.safe_left_x)
     vf = (
         f"{head_chain}"
         f"{fg_chain}"
         f"{base_overlay}"
         f"[comp0][1:v]overlay=0:0[comp1];"
         f"[2:v]format=rgba,fade=t=in:st={delay:.3f}:d={fade_in_d:.3f}:alpha=1[card];"
-        f"[comp1][card]overlay=x={LOWER_CARD_X}:"
+        f"[comp1][card]overlay=x={card_x}:"
         f"y='{card_y}+{slide_px}*pow(1-clip((t-{delay:.3f})/{slide:.3f}\\,0\\,1)\\,3)':"
         f"enable='gte(t\\,{delay:.3f})':shortest=1,"
         f"fade=t=in:st=0:d=0.10,fade=t=out:st={vfade_out_start:.3f}:d=0.10,"
@@ -894,9 +909,12 @@ def render_reel(
     hf_tag = f"hf-{hf_cards.template_fingerprint()}" if hf_env else "pillow"
     hf_dir = match_dir / "hyperframes"
     hq_cache_dir = match_dir / "hq_clips"
-    backdrop_png = overlay_dir / "clip_backdrop_v5.png"
+    squad_tname = "" if mi.is_derby else mi.gscc_team
+    sq_key = config.squad_key(squad_tname) or "club"
+    sp_fp = _sponsor_fingerprint(config)
+    backdrop_png = overlay_dir / f"clip_backdrop_v6_{sq_key}.png"
     if not backdrop_png.exists() or no_cache:
-        render_clip_backdrop(config, backdrop_png)
+        render_clip_backdrop(config, backdrop_png, team_name=squad_tname)
 
     # 1. Animated HyperFrames Intro (2.4s, starts immediately on frame 0) + 1:1 Cover Export
     teaser_clip, teaser_vp = _pick_teaser_clip(enabled_clips, part_map)
@@ -916,9 +934,12 @@ def render_reel(
         mi.series,
         mi.date,
         mi.venue,
+        mi.result_text,
         mi.gscc_team,
         mi.opponent_team,
         mi.is_derby,
+        sq_key,
+        sp_fp[0],
         config.intro_sec,
         config.intro_backdrop,
         config.instagram_handle,
@@ -943,7 +964,13 @@ def render_reel(
                     cache_dir / f"intro_bg_{intro_key}.mp4",
                 )
             intro_raw_hf = hf_cards.render_card(
-                "intro", hf_cards.intro_card_data(mi, config), config.intro_sec, hf_dir, hf_env, intro_key, bg_video=bg_mp4
+                "intro",
+                hf_cards.intro_card_data(mi, config, clips=enabled_clips),
+                config.intro_sec,
+                hf_dir,
+                hf_env,
+                intro_key,
+                bg_video=bg_mp4,
             )
             intro_mp4 = _finalize_card_segment(
                 ffmpeg, intro_raw_hf, cache_dir / f"intro_{intro_key}.mp4", config.intro_sec, config, fade_in=False
@@ -999,6 +1026,8 @@ def render_reel(
                 mi.gscc_team,
                 mi.opponent_team,
                 mi.top_performers,
+                sq_key,
+                sp_fp[:2],
                 config.innings_break_sec,
                 round(config.card_transition_sec, 2),
                 config.instagram_handle,
@@ -1059,6 +1088,8 @@ def render_reel(
             mi.date,
             mi.gscc_team,
             mi.is_derby,
+            sq_key,
+            config.safe_left_x,
             inn1_target if clip.innings_number == 2 else 0,
             round(config.card_reveal_delay_sec, 2),
             round(config.card_slide_sec, 2),
@@ -1123,6 +1154,8 @@ def render_reel(
         mi.gscc_team,
         mi.opponent_team,
         mi.is_derby,
+        sq_key,
+        sp_fp,
         [(i.batting_team, i.runs, i.wickets, i.overs_text, i.batting_code) for i in mi.innings],
         resolved_perfs,
         config.outro_sec,
@@ -1212,3 +1245,386 @@ def render_reel(
             render_intro_card(mi, config, cover_path, clips=enabled_clips, bg_frame_path=bg_frame)
 
     return final_out
+
+
+def _slugify_token(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+    return s or "player"
+
+
+def _tighten_clip_window(clip: ClipSpec, vp: VideoPart, target_dur: float) -> ClipSpec:
+    """Return a shallow copy trimmed around ball release & impact when longer than target_dur."""
+    from dataclasses import replace as dc_replace
+
+    if clip.duration_sec <= target_dur + 0.15:
+        return dc_replace(clip)
+    st = round(_pick_peak_action_start(clip, vp, target_dur), 2)
+    en = round(min(vp.duration_sec, st + target_dur), 2)
+    return dc_replace(clip, start_sec=st, end_sec=max(st + 1.5, en))
+
+
+def render_blitz_reel(
+    manifest: ProjectManifest,
+    match_dir: Path,
+    config: ClubConfig,
+    output_path: Path | None = None,
+    *,
+    top_n: int = 5,
+    music_override: str | None = None,
+    no_cache: bool = False,
+    framing_mode: str | None = None,
+    hq_clips: bool | None = None,
+    hq_url_override: str | None = None,
+    cookies_from_browser: str | None = None,
+) -> Path:
+    """Render a punchy 25–35s 'Top 5 Moments' Explore Blitz Reel reusing cached workspace data."""
+    from dataclasses import replace as dc_replace
+
+    ffmpeg, _ = get_ffmpeg_paths()
+    cache_dir = match_dir / "rendered_clips"
+    overlay_dir = match_dir / "overlays"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+
+    mi: MatchInfo = manifest.match_info
+    part_map = {vp.index: vp for vp in manifest.video_parts}
+    pool = [c for c in manifest.clips if c.enabled and c.source_video_index in part_map and c.duration_sec >= 1.5]
+    if not pool:
+        raise ValueError("No enabled clips available for Explore Blitz reel.")
+
+    ranked = sorted(
+        pool,
+        key=lambda c: (
+            1 if c.must_keep else 0,
+            c.priority + (6 if c.event_type in {"winning_shot", "wicket", "six", "hundred"} else 0),
+            c.clip_id,
+        ),
+        reverse=True,
+    )[: max(1, top_n)]
+    chosen_raw = sorted(ranked, key=lambda c: (c.innings_number, c.clip_id))
+    chosen = [_tighten_clip_window(c, part_map[c.source_video_index], 3.8) for c in chosen_raw]
+
+    framing = resolve_framing(manifest, pool, match_dir, config, ffmpeg, mode=framing_mode)
+    layout = build_layout(config, framing)
+    blitz_cfg = dc_replace(config, card_reveal_delay_sec=min(0.55, config.card_reveal_delay_sec), outro_sec=min(4.4, config.outro_sec))
+
+    use_hq = blitz_cfg.hq_clip_fetch if hq_clips is None else hq_clips
+    hq_map: dict[int, tuple[str, int]] = {}
+    if use_hq:
+        for pid in sorted({c.source_video_index for c in chosen}):
+            vp = part_map.get(pid)
+            if vp and (hq_url_override if pid == 0 and hq_url_override else vp.source_url) and vp.height < blitz_cfg.hq_max_height:
+                yt_url = hq_url_override if (pid == 0 and hq_url_override) else vp.source_url
+                resolved = resolve_hq_stream_url(yt_url, max_height=blitz_cfg.hq_max_height, cookies_from_browser=cookies_from_browser)
+                if resolved and resolved[1] > vp.height:
+                    hq_map[pid] = resolved
+
+    hf_env = hf_cards.get_runtime(blitz_cfg)
+    hf_tag = f"hf-{hf_cards.template_fingerprint()}" if hf_env else "pillow"
+    hf_dir = match_dir / "hyperframes"
+    hq_cache_dir = match_dir / "hq_clips"
+    squad_tname = "" if mi.is_derby else mi.gscc_team
+    sq_key = blitz_cfg.squad_key(squad_tname) or "club"
+    sp_fp = _sponsor_fingerprint(blitz_cfg)
+    backdrop_png = overlay_dir / f"clip_backdrop_v6_{sq_key}.png"
+    if not backdrop_png.exists() or no_cache:
+        render_clip_backdrop(blitz_cfg, backdrop_png, team_name=squad_tname)
+
+    teaser_clip, teaser_vp = _pick_teaser_clip(chosen, part_map)
+    teaser_start = _pick_peak_action_start(teaser_clip, teaser_vp, blitz_cfg.intro_sec) if (teaser_clip and teaser_vp and Path(teaser_vp.local_path).exists()) else 0.0
+    pill_txt = f"TOP {len(chosen)} MOMENTS  •  BLITZ"
+    intro_key = _hash_dict(OVERLAY_SCHEMA_VERSION, "blitz_intro", mi.title, mi.result_text, sq_key, sp_fp[0], pill_txt, round(teaser_start, 2), hf_tag)
+
+    intro_mp4: Path | None = None
+    intro_raw_hf: Path | None = None
+    if hf_env:
+        try:
+            bg_mp4 = (
+                _prepare_intro_bg(ffmpeg, teaser_vp, teaser_start, blitz_cfg.intro_sec, framing, blitz_cfg, cache_dir / f"intro_bg_{intro_key}.mp4")
+                if (teaser_clip and teaser_vp and Path(teaser_vp.local_path).exists())
+                else None
+            )
+            intro_raw_hf = hf_cards.render_card(
+                "intro",
+                hf_cards.intro_card_data(mi, blitz_cfg, clips=pool, pill_text=pill_txt),
+                blitz_cfg.intro_sec,
+                hf_dir,
+                hf_env,
+                intro_key,
+                bg_video=bg_mp4,
+            )
+            intro_mp4 = _finalize_card_segment(ffmpeg, intro_raw_hf, cache_dir / f"intro_{intro_key}.mp4", blitz_cfg.intro_sec, blitz_cfg, fade_in=False)
+        except Exception:
+            intro_mp4 = None
+    if intro_mp4 is None:
+        intro_png = overlay_dir / f"intro_{intro_key}.png"
+        render_intro_card(mi, blitz_cfg, intro_png, clips=pool)
+        intro_mp4 = _render_still_segment(ffmpeg, intro_png, blitz_cfg.intro_sec, cache_dir / f"intro_{intro_key}.mp4", blitz_cfg)
+
+    segment_paths: list[Path] = [intro_mp4]
+    sfx_events: list[tuple[float, str]] = []
+    timeline_cursor = probe_video(intro_mp4).duration_sec
+
+    for idx, clip in enumerate(chosen):
+        vp = part_map[clip.source_video_index]
+        hq_entry = hq_map.get(vp.index)
+        hq_url = hq_entry[0] if hq_entry else None
+        src_quality_tag = f"hq{hq_entry[1]}" if hq_entry else f"local{vp.height}"
+        hdr_ov = (mi.title or blitz_cfg.name, f"TOP {len(chosen)} EXPLORE BLITZ", f"PLAY #{idx + 1} / {len(chosen)}")
+        ckey = _hash_dict(OVERLAY_SCHEMA_VERSION, "blitz_clip", vp.local_path, src_quality_tag, idx, len(chosen), round(clip.start_sec, 2), round(clip.end_sec, 2), clip.badge, clip.headline, sq_key)
+        top_png = overlay_dir / f"blitz_{clip.clip_id:02d}_top_{ckey}.png"
+        low_png = overlay_dir / f"blitz_{clip.clip_id:02d}_low_{ckey}.png"
+        if not top_png.exists() or no_cache:
+            render_clip_top_overlay(mi, clip, blitz_cfg, top_png, layout=layout, clip_index=idx, clip_total=len(chosen), header_override=hdr_ov)
+        if not low_png.exists() or no_cache:
+            render_clip_lower_card(mi, clip, blitz_cfg, low_png)
+
+        clip_mp4 = cache_dir / f"blitz_clip_{clip.clip_id:02d}_{ckey}.mp4"
+        hq_cached_mp4 = None
+        if hq_url and not (clip_mp4.exists() and clip_mp4.stat().st_size > 20_000):
+            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, clip.start_sec, clip.duration_sec)
+            hq_cached_mp4 = _fetch_cached_hq_clip(ffmpeg, hq_url, clip.start_sec, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4")
+
+        _render_single_clip(ffmpeg, vp, clip, top_png, low_png, clip_mp4, blitz_cfg, framing=framing, layout=layout, hq_video_url=hq_url, hq_cached_mp4=hq_cached_mp4, backdrop_png=backdrop_png)
+        segment_paths.append(clip_mp4)
+        timeline_cursor += clip.duration_sec
+
+    outro_key = _hash_dict(OVERLAY_SCHEMA_VERSION, "blitz_outro", mi.title, mi.result_text, sq_key, sp_fp, blitz_cfg.outro_sec, hf_tag)
+    outro_mp4: Path | None = None
+    if hf_env:
+        try:
+            raw = hf_cards.render_card("outro", hf_cards.outro_card_data(mi, blitz_cfg, pool), blitz_cfg.outro_sec, hf_dir, hf_env, outro_key)
+            outro_mp4 = _finalize_card_segment(ffmpeg, raw, cache_dir / f"outro_{outro_key}.mp4", blitz_cfg.outro_sec, blitz_cfg)
+        except Exception:
+            outro_mp4 = None
+    if outro_mp4 is None:
+        outro_png = overlay_dir / f"outro_{outro_key}.png"
+        render_outro_card(mi, blitz_cfg, outro_png, clips=pool)
+        outro_mp4 = _render_still_segment(ffmpeg, outro_png, blitz_cfg.outro_sec, cache_dir / f"outro_{outro_key}.mp4", blitz_cfg)
+    sfx_events.append((max(0.0, timeline_cursor - 0.08), "card_whoosh"))
+    segment_paths.append(outro_mp4)
+
+    concat_list = cache_dir / "concat_blitz.txt"
+    concat_list.write_text("\n".join(f"file '{p.resolve().as_posix()}'" for p in segment_paths) + "\n", encoding="utf-8")
+    concat_mp4 = cache_dir / "concat_blitz_no_music.mp4"
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", "-movflags", "+faststart", str(concat_mp4)], check=True)
+
+    final_out = output_path or (config.output_root / f"{mi.slug}_blitz_30s_reel.mp4")
+    final_out.parent.mkdir(parents=True, exist_ok=True)
+    music_choice = music_override if music_override is not None else manifest.music_choice
+    _mix_broadcast_audio(ffmpeg, concat_mp4, resolve_music_path(music_choice, blitz_cfg), final_out, blitz_cfg, sfx_events=sfx_events, sfx_dir=cache_dir / "sfx")
+
+    if blitz_cfg.export_cover_jpg:
+        cover_path = _cover_path_for_output(final_out)
+        if not (intro_raw_hf and intro_raw_hf.exists() and _extract_cover_from_video(ffmpeg, intro_raw_hf, max(0.0, blitz_cfg.intro_sec - 0.40), cover_path)):
+            render_intro_card(mi, blitz_cfg, cover_path, clips=pool)
+    return final_out
+
+
+def render_potm_reel(
+    manifest: ProjectManifest,
+    match_dir: Path,
+    config: ClubConfig,
+    *,
+    photo_path: Path | None = None,
+    player_override: str | None = None,
+    output_path: Path | None = None,
+    music_override: str | None = None,
+    no_cache: bool = False,
+    framing_mode: str | None = None,
+    hq_clips: bool | None = None,
+    hq_url_override: str | None = None,
+    cookies_from_browser: str | None = None,
+) -> tuple[Path, Path, str, str]:
+    """Render a POTM / Hero Player Spotlight Reel featuring the player's photo on a HyperFrames hero card + matching Cover JPG!"""
+    from dataclasses import replace as dc_replace
+
+    ffmpeg, _ = get_ffmpeg_paths()
+    cache_dir = match_dir / "rendered_clips"
+    overlay_dir = match_dir / "overlays"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+
+    mi: MatchInfo = manifest.match_info
+    part_map = {vp.index: vp for vp in manifest.video_parts}
+    player_name, matched_raw, stat_cols, summary_label = resolve_potm_profile(
+        mi, manifest.clips, config, player_override=player_override
+    )
+    matched_valid = [c for c in matched_raw if c.source_video_index in part_map]
+    if not matched_valid:
+        raise ValueError(f"No highlight clips found for player '{player_name}' in clips.json.")
+
+    # Keep individual POTM spotlight punchy (~20–45s total)
+    potm_intro_sec = 2.6
+    max_per_clip = 4.6 if len(matched_valid) > 5 else 5.8
+    chosen = [_tighten_clip_window(c, part_map[c.source_video_index], max_per_clip) for c in matched_valid[:8]]
+
+    enabled_pool = [c for c in manifest.clips if c.enabled] or chosen
+    framing = resolve_framing(manifest, enabled_pool, match_dir, config, ffmpeg, mode=framing_mode)
+    layout = build_layout(config, framing)
+    potm_cfg = dc_replace(config, outro_sec=min(4.4, config.outro_sec))
+
+    use_hq = potm_cfg.hq_clip_fetch if hq_clips is None else hq_clips
+    hq_map: dict[int, tuple[str, int]] = {}
+    if use_hq:
+        for pid in sorted({c.source_video_index for c in chosen}):
+            vp = part_map.get(pid)
+            if vp and (hq_url_override if pid == 0 and hq_url_override else vp.source_url) and vp.height < potm_cfg.hq_max_height:
+                yt_url = hq_url_override if (pid == 0 and hq_url_override) else vp.source_url
+                resolved = resolve_hq_stream_url(yt_url, max_height=potm_cfg.hq_max_height, cookies_from_browser=cookies_from_browser)
+                if resolved and resolved[1] > vp.height:
+                    hq_map[pid] = resolved
+
+    hf_env = hf_cards.get_runtime(potm_cfg)
+    hf_tag = f"hf-{hf_cards.template_fingerprint()}" if hf_env else "pillow"
+    hf_dir = match_dir / "hyperframes"
+    hq_cache_dir = match_dir / "hq_clips"
+    squad_tname = "" if mi.is_derby else mi.gscc_team
+    sq_key = potm_cfg.squad_key(squad_tname) or "club"
+    sp_fp = _sponsor_fingerprint(potm_cfg)
+    backdrop_png = overlay_dir / f"clip_backdrop_v6_{sq_key}.png"
+    if not backdrop_png.exists() or no_cache:
+        render_clip_backdrop(potm_cfg, backdrop_png, team_name=squad_tname)
+
+    resolved_photo = Path(photo_path).expanduser().resolve() if photo_path else None
+    if resolved_photo and not resolved_photo.exists():
+        raise FileNotFoundError(f"POTM player photo not found: {resolved_photo}")
+    photo_sig = f"{resolved_photo}:{resolved_photo.stat().st_mtime_ns}" if resolved_photo else "no_photo"
+
+    series_lbl = _clean_series(mi).upper() or "GSCC MATCH"
+    kicker = f"{len(chosen)} HIGHLIGHT{'S' if len(chosen) != 1 else ''} UP NEXT  •  {series_lbl}"
+    teaser_clip, teaser_vp = _pick_teaser_clip(chosen, part_map)
+    teaser_start = _pick_peak_action_start(teaser_clip, teaser_vp, potm_intro_sec) if (teaser_clip and teaser_vp and Path(teaser_vp.local_path).exists()) else 0.0
+
+    potm_key = _hash_dict(
+        OVERLAY_SCHEMA_VERSION,
+        "potm_hero",
+        player_name,
+        stat_cols,
+        photo_sig,
+        kicker,
+        mi.title,
+        sq_key,
+        round(teaser_start, 2),
+        hf_tag,
+    )
+
+    potm_intro_mp4: Path | None = None
+    potm_raw_hf: Path | None = None
+    if hf_env:
+        try:
+            bg_mp4 = (
+                _prepare_intro_bg(ffmpeg, teaser_vp, teaser_start, potm_intro_sec, framing, potm_cfg, cache_dir / f"potm_bg_{potm_key}.mp4")
+                if (teaser_clip and teaser_vp and Path(teaser_vp.local_path).exists())
+                else None
+            )
+            potm_raw_hf = hf_cards.render_card(
+                "potm",
+                hf_cards.potm_card_data(
+                    mi,
+                    potm_cfg,
+                    player_name=player_name,
+                    stat_cols=stat_cols,
+                    photo_path=resolved_photo,
+                    kicker=kicker,
+                ),
+                potm_intro_sec,
+                hf_dir,
+                hf_env,
+                potm_key,
+                bg_video=bg_mp4,
+            )
+            potm_intro_mp4 = _finalize_card_segment(
+                ffmpeg, potm_raw_hf, cache_dir / f"potm_intro_{potm_key}.mp4", potm_intro_sec, potm_cfg, fade_in=False
+            )
+        except Exception as exc:
+            print(f"  [hyperframes] potm hero card failed ({str(exc)[:200]}) -> static Pillow POTM card")
+            potm_intro_mp4 = None
+            potm_raw_hf = None
+
+    if potm_intro_mp4 is None:
+        potm_png = overlay_dir / f"potm_intro_{potm_key}.png"
+        if not potm_png.exists() or no_cache:
+            render_potm_intro_card(
+                mi,
+                potm_cfg,
+                potm_png,
+                player_name=player_name,
+                stat_cols=stat_cols,
+                photo_path=resolved_photo,
+                kicker=kicker,
+            )
+        potm_intro_mp4 = _render_still_segment(ffmpeg, potm_png, potm_intro_sec, cache_dir / f"potm_intro_{potm_key}.mp4", potm_cfg)
+
+    segment_paths: list[Path] = [potm_intro_mp4]
+    sfx_events: list[tuple[float, str]] = []
+    timeline_cursor = probe_video(potm_intro_mp4).duration_sec
+
+    for idx, clip in enumerate(chosen):
+        vp = part_map[clip.source_video_index]
+        hq_entry = hq_map.get(vp.index)
+        hq_url = hq_entry[0] if hq_entry else None
+        src_quality_tag = f"hq{hq_entry[1]}" if hq_entry else f"local{vp.height}"
+        tag_lbl = "WICKET" if clip.event_type == "wicket" else "SHOT"
+        hdr_ov = (f"{player_name}  •  {summary_label}", mi.title or potm_cfg.name, f"{tag_lbl} {idx + 1} / {len(chosen)}")
+        ckey = _hash_dict(OVERLAY_SCHEMA_VERSION, "potm_clip", player_name, vp.local_path, src_quality_tag, idx, len(chosen), round(clip.start_sec, 2), round(clip.end_sec, 2), clip.badge, clip.headline, sq_key)
+        top_png = overlay_dir / f"potm_{clip.clip_id:02d}_top_{ckey}.png"
+        low_png = overlay_dir / f"potm_{clip.clip_id:02d}_low_{ckey}.png"
+        if not top_png.exists() or no_cache:
+            render_clip_top_overlay(mi, clip, potm_cfg, top_png, layout=layout, clip_index=idx, clip_total=len(chosen), header_override=hdr_ov)
+        if not low_png.exists() or no_cache:
+            render_clip_lower_card(mi, clip, potm_cfg, low_png)
+
+        clip_mp4 = cache_dir / f"potm_clip_{clip.clip_id:02d}_{ckey}.mp4"
+        hq_cached_mp4 = None
+        if hq_url and not (clip_mp4.exists() and clip_mp4.stat().st_size > 20_000):
+            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, clip.start_sec, clip.duration_sec)
+            hq_cached_mp4 = _fetch_cached_hq_clip(ffmpeg, hq_url, clip.start_sec, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4")
+
+        _render_single_clip(ffmpeg, vp, clip, top_png, low_png, clip_mp4, potm_cfg, framing=framing, layout=layout, hq_video_url=hq_url, hq_cached_mp4=hq_cached_mp4, backdrop_png=backdrop_png)
+        segment_paths.append(clip_mp4)
+        timeline_cursor += clip.duration_sec
+
+    outro_key = _hash_dict(OVERLAY_SCHEMA_VERSION, "potm_outro", mi.title, mi.result_text, sq_key, sp_fp, potm_cfg.outro_sec, hf_tag)
+    outro_mp4: Path | None = None
+    if hf_env:
+        try:
+            raw = hf_cards.render_card("outro", hf_cards.outro_card_data(mi, potm_cfg, enabled_pool), potm_cfg.outro_sec, hf_dir, hf_env, outro_key)
+            outro_mp4 = _finalize_card_segment(ffmpeg, raw, cache_dir / f"outro_{outro_key}.mp4", potm_cfg.outro_sec, potm_cfg)
+        except Exception:
+            outro_mp4 = None
+    if outro_mp4 is None:
+        outro_png = overlay_dir / f"outro_{outro_key}.png"
+        render_outro_card(mi, potm_cfg, outro_png, clips=enabled_pool)
+        outro_mp4 = _render_still_segment(ffmpeg, outro_png, potm_cfg.outro_sec, cache_dir / f"outro_{outro_key}.mp4", potm_cfg)
+    sfx_events.append((max(0.0, timeline_cursor - 0.08), "card_whoosh"))
+    segment_paths.append(outro_mp4)
+
+    concat_list = cache_dir / f"concat_potm_{_slugify_token(player_name)}.txt"
+    concat_list.write_text("\n".join(f"file '{p.resolve().as_posix()}'" for p in segment_paths) + "\n", encoding="utf-8")
+    concat_mp4 = cache_dir / f"concat_potm_{_slugify_token(player_name)}_no_music.mp4"
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", "-movflags", "+faststart", str(concat_mp4)], check=True)
+
+    pslug = _slugify_token(player_name)
+    final_out = output_path or (config.output_root / f"{mi.slug}_potm_{pslug}_reel.mp4")
+    final_out.parent.mkdir(parents=True, exist_ok=True)
+    music_choice = music_override if music_override is not None else manifest.music_choice
+    _mix_broadcast_audio(ffmpeg, concat_mp4, resolve_music_path(music_choice, potm_cfg), final_out, potm_cfg, sfx_events=sfx_events, sfx_dir=cache_dir / "sfx")
+
+    # Cover MUST be the POTM player photo hero card with their match stats!
+    cover_path = _cover_path_for_output(final_out)
+    exported = None
+    if potm_raw_hf is not None and potm_raw_hf.exists():
+        exported = _extract_cover_from_video(ffmpeg, potm_raw_hf, max(0.0, potm_intro_sec - 0.40), cover_path)
+    if exported is None:
+        render_potm_intro_card(
+            mi,
+            potm_cfg,
+            cover_path,
+            player_name=player_name,
+            stat_cols=stat_cols,
+            photo_path=resolved_photo,
+            kicker=kicker,
+        )
+
+    return final_out, cover_path, player_name, summary_label
