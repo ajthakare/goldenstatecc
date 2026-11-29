@@ -73,15 +73,29 @@
 /*__CARD_DATA__*/
 /*__COMMON_JS__*/
       const D = C.duration;
-      $("club").textContent = C.club;
-      $("crests").appendChild(crestImgs(C.crests, 184));
+      if (C.club) {
+        $("club").textContent = C.club;
+      } else {
+        $("club").style.display = "none";
+        $("rule").style.display = "none";
+      }
+      if (C.crests && C.crests.length) {
+        $("crests").appendChild(crestImgs(C.crests, 184));
+      } else {
+        $("crests").style.display = "none";
+      }
       if (C.pill) $("pill").textContent = C.pill;
       $("teamA").textContent = C.teamA;
       $("teamB").textContent = C.teamB || "";
       if (!C.teamB) { $("vs").style.display = "none"; $("teamB").style.display = "none"; }
       if (C.meta) { $("meta").textContent = C.meta; fit($("meta"), 860, 29, 19); } else $("meta").style.display = "none";
       if (C.venue) { $("venue").textContent = C.venue; fit($("venue"), 850, 25, 18); } else $("venue").style.display = "none";
-      $("foot").innerHTML = esc(C.handle) + " &nbsp;•&nbsp; " + esc(C.website);
+      const footParts = [C.handle, C.website].filter((x) => x && String(x).trim());
+      if (footParts.length) {
+        $("foot").innerHTML = footParts.map(esc).join(" &nbsp;•&nbsp; ");
+      } else {
+        $("foot").style.display = "none";
+      }
       if (!C.hasBg) { $("bgvid").style.display = "none"; $("scrim").style.display = "none"; }
 
       function fitTeamLine(node) {

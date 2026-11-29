@@ -64,6 +64,7 @@ class SponsorCtaConfig:
 @dataclass
 class ClubConfig:
     repo_root: Path
+    neutral: bool = False
     name: str = "Golden State Cricket Club"
     short_name: str = "GSCC"
     tagline: str = "BAY AREA, CALIFORNIA"
@@ -230,7 +231,18 @@ class ClubConfig:
     def output_root(self) -> Path:
         return self.resolve(self.output_dir)
 
+    def has_club_logo(self) -> bool:
+        if self.neutral:
+            return False
+        s = str(self.logo_path or "").strip()
+        if not s or s == ".":
+            return False
+        p = self.resolve(s)
+        return p.is_file()
+
     def is_gscc_team(self, team_name: str) -> bool:
+        if self.neutral or not self.squad_patterns:
+            return False
         norm = " ".join((team_name or "").lower().split())
         if not norm:
             return False
@@ -243,6 +255,8 @@ class ClubConfig:
         return False
 
     def squad_key(self, team_name: str) -> str | None:
+        if self.neutral:
+            return None
         norm = " ".join((team_name or "").lower().split())
         if not norm or not self.is_gscc_team(team_name):
             return None
@@ -333,6 +347,7 @@ def load_config(config_path: Path | str | None = None) -> ClubConfig:
 
     cfg = ClubConfig(
         repo_root=repo_root,
+        neutral=bool(club.get("neutral", defaults.neutral)),
         name=club.get("name", defaults.name),
         short_name=club.get("short_name", defaults.short_name),
         tagline=club.get("tagline", defaults.tagline),

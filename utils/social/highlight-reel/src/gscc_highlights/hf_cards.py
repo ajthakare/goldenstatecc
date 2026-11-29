@@ -277,8 +277,10 @@ def _sponsor_payload(config: ClubConfig) -> dict[str, Any]:
 
 
 def _crest_paths(mi: MatchInfo, config: ClubConfig) -> list[Path]:
+    if config.neutral:
+        return []
     team_a, team_b = _split_match_teams(mi)
-    club = config.resolve(config.logo_path)
+    club = config.resolve(config.logo_path) if config.has_club_logo() else None
     if mi.is_derby:
         la, lb = config.squad_logo_path(team_a), config.squad_logo_path(team_b)
         if la and lb:
@@ -290,7 +292,7 @@ def _crest_paths(mi: MatchInfo, config: ClubConfig) -> list[Path]:
                 squad_name = cand
                 break
     squad = config.squad_logo_path(squad_name)
-    out = [club] if club.exists() else []
+    out = [club] if (club is not None and club.is_file()) else []
     if squad:
         out.append(squad)
     return out
@@ -404,6 +406,7 @@ def outro_card_data(mi: MatchInfo, config: ClubConfig, clips: Sequence[ClipSpec]
         "innings": innings,
         "potm": potm,
         "standouts": stand,
+        "standoutsHeading": "MATCH STANDOUTS" if config.neutral else "GSCC STANDOUTS",
         "platinum": sp["platinum"],
         "gold": sp["gold"],
         "sponsorCta": sp["sponsorCta"],
@@ -418,17 +421,23 @@ def potm_card_data(
     stat_cols: Sequence[dict[str, str]],
     photo_path: Path | None = None,
     kicker: str = "",
+    pill_text: str = "PLAYER OF THE MATCH",
+    match_line: str | None = None,
 ) -> dict[str, Any]:
     opp = mi.opponent_team or ""
-    mline = f"{mi.gscc_team}  •  vs {opp}" if opp else mi.title
-    fb_crest = config.squad_logo_path(mi.gscc_team) or config.resolve(config.logo_path)
+    mline = match_line if match_line is not None else (f"{mi.gscc_team}  •  vs {opp}" if opp else mi.title)
+    fb_crest = None
+    if not config.neutral:
+        cand = config.squad_logo_path(mi.gscc_team) or (config.resolve(config.logo_path) if config.has_club_logo() else None)
+        if cand is not None and cand.is_file():
+            fb_crest = cand
     return {
         "colors": _colors(config, mi),
         "watermark": _watermark_path(mi, config),
         "crests": _crest_paths(mi, config),
-        "pill": "PLAYER OF THE MATCH",
+        "pill": pill_text or "PLAYER OF THE MATCH",
         "photo": photo_path if (photo_path and photo_path.exists()) else None,
-        "fallbackCrest": fb_crest if fb_crest.exists() else None,
+        "fallbackCrest": fb_crest,
         "playerName": player_name,
         "matchLine": mline,
         "stats": list(stat_cols[:2]),

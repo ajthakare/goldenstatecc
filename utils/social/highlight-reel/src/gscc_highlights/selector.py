@@ -376,24 +376,69 @@ def _format_callout(
     return badge, headline, subtext
 
 
+def _player_name_matches(candidate_name: str, target_name: str) -> bool:
+    """Case-insensitive flexible player matcher (full name, 'First L', 'F Last', or unique first name)."""
+    t_clean = re.sub(r"[^a-z0-9\s]", " ", (target_name or "").lower())
+    c_clean = re.sub(r"[^a-z0-9\s]", " ", (candidate_name or "").lower())
+    t_parts = [p for p in t_clean.split() if p]
+    c_parts = [p for p in c_clean.split() if p]
+    if not t_parts or not c_parts:
+        return False
+    t_full = " ".join(t_parts)
+    c_full = " ".join(c_parts)
+    if t_full == c_full or t_full in c_full or c_full in t_full:
+        return True
+    if len(t_parts) >= 2:
+        t_first, t_last = t_parts[0], t_parts[-1]
+        if c_parts[0] == t_first and (len(c_parts) == 1 or c_parts[-1].startswith(t_last[0])):
+            return True
+        if c_parts[-1] == t_last and c_parts[0].startswith(t_first[0]):
+            return True
+    return False
+
+
 def extract_highlight_candidates(
     match_info: MatchInfo,
     balls: list[BallEvent],
     config: ClubConfig,
     mode: str | None = None,
+    *,
+    player_filter: str | None = None,
+    role_filter: str = "all",
+    innings_filter: int | None = None,
 ) -> list[HighlightCandidate]:
     """Convert raw ball-by-ball events into drama-scored Selection v2 highlight candidates."""
-    effective_mode = "both" if match_info.is_derby else (mode or config.default_mode)
+    effective_mode = "both" if (match_info.is_derby or player_filter) else (mode or config.default_mode)
+    role_norm = (role_filter or "all").strip().lower()
     ctx_map, close_match = _analyze_match_context(match_info, balls)
     candidates: list[HighlightCandidate] = []
 
     for ball in balls:
+        if innings_filter is not None and ball.innings_number != innings_filter:
+            continue
         event_type, is_gscc = _classify_ball(ball, config, match_info.is_derby)
         if not event_type:
             continue
 
         if effective_mode == "gscc-only" and not is_gscc:
             continue
+
+        is_batting_event = event_type in {"four", "six", "fifty", "hundred", "winning_shot"}
+        if role_norm == "batting" and not is_batting_event:
+            continue
+        if role_norm == "bowling" and event_type != "wicket":
+            continue
+
+        if player_filter:
+            if is_batting_event:
+                if not _player_name_matches(ball.batter, player_filter):
+                    continue
+            else:
+                if not (
+                    _player_name_matches(ball.bowler, player_filter)
+                    or _player_name_matches(ball.dismissal_text, player_filter)
+                ):
+                    continue
 
         ctx = ctx_map.get((ball.innings_number, ball.sequence_index), _BallContext())
         base_priority = config.priority_weights.get(event_type, 50)

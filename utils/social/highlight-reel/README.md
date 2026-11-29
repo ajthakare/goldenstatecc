@@ -256,7 +256,7 @@ cd utils/social/highlight-reel
 
 ## CLI Reference
 
-Run commands from `utils/social/highlight-reel/` with `uv run gscc-highlights <subcommand> [options]` (or from repo root via `uv --directory utils/social/highlight-reel run gscc-highlights ...`). Global flag: `--config <path>` (before subcommand) loads an alternate YAML config.
+Run commands from `utils/social/highlight-reel/` with `uv run gscc-highlights <subcommand> [options]` (or from repo root via `uv --directory utils/social/highlight-reel run gscc-highlights ...`). Global flags (before subcommand): `--config <path>` loads an alternate YAML config; `--neutral` loads [`config/neutral.yaml`](config/neutral.yaml) for clean non-GSCC / neutral broadcast branding (zero GSCC logos, handles, sponsor CTAs, or `#GSCC` hashtags).
 
 ### Subcommand Overview
 
@@ -285,10 +285,15 @@ Run commands from `utils/social/highlight-reel/` with `uv run gscc-highlights <s
 | `--ncca URL` | Optional | Live NCCA results URL (auto falls back to Ticker-Only Mode if Cloudflare blocks CLI). |
 | `--ncca-excel PATH` | Optional | NCCA **Export Excel (`.xlsx`)** scorecard file (recommended offline NCCA input). |
 | `--ncca-file PATH` | Optional | Browser-saved (`Cmd+S`) NCCA Ball-by-Ball HTML file. |
-| `--ncca-json PATH` | Optional | Structured NCCA match JSON file. |
-| `--mode` | `gscc-only` | `gscc-only` or `both`. Auto-switches to `both` on intra-club GSCC-vs-GSCC derbies. |
+| `--ncca-json PATH` | Optional | Structured NCCA or CricHeroes match JSON file. |
+| `--mode` | `gscc-only` | `gscc-only` or `both`. Auto-switches to `both` on intra-club GSCC-vs-GSCC derbies or when `--player` is set. |
+| `--player NAME` | Optional | Filter highlights to a single player (flexible name match, e.g. `"Partha Choudhary"`). |
+| `--role` | `all` | Event scope filter: `all`, `batting` (4s/6s/50/100/winning shot, excludes dismissals), or `bowling` (wickets). |
+| `--innings` | Optional | Limit highlights & OCR scan to a single innings (`1` or `2`). Innings 1 automatically stops OCR at the 2nd-innings reset. |
 | `--music CHOICE` | Interactive | Filename in `assets/music/`, full path to custom `.mp3`/`.wav`/`.m4a`, or `none` (ground audio only). |
 | `--start-time SEC` | From `?t=` / `0` | Seconds to skip pre-match warmup before OCR scanning. |
+| `--end-time SEC` | Optional | Optional end offset in seconds (trims YouTube download when supported and bounds OCR scan). |
+| `--download-range START-END` | Optional | Download only a time slice of the YouTube stream (e.g. `0-95m`, `0-5700`, `1:25:00-end`) for single-innings reels; auto-falls back if stream is `post_live`, and keeps HQ clip timestamps aligned via `source_trim_offset_sec`. |
 | `--ticker-box X,Y,W,H` | Auto-detected | Manual center scorebox pixel bounds for non-standard stream graphics. |
 | `--max-duration SEC` | `178.0` (`240.0` derby) | Hard maximum reel duration in seconds (under Instagram's 3:00 limit; includes intro, innings break, and outro). |
 | `--title TEXT` | Auto | Override match title displayed on Intro Card and Top Broadcast Bar. |
@@ -348,6 +353,22 @@ Run commands from `utils/social/highlight-reel/` with `uv run gscc-highlights <s
 | `--potm-player NAME` | Auto POTM | Override which GSCC player is featured in the POTM reel when running `--pack`. |
 | `--no-cache` | `false` | Ignore `rendered_clips/` cache and re-encode every clip fresh. |
 | `--cleanup` | `false` | Delete downloaded `source_part_*.mp4` files after verifying the output MP4. |
+
+### `potm` Flags (Player Spotlight / POTM Reel)
+
+| Flag | Default / Type | Description |
+|---|---|---|
+| `match_dir` | Positional | Match slug or path to `workspace/<match_slug>`. |
+| `--photo PATH` | Optional | Player photo featured inside the gold medallion on the animated HyperFrames hero card (`potm.html`) and exported 1:1 as Cover JPG. |
+| `--player NAME` | Auto POTM | Override which player is featured in the spotlight reel. |
+| `--role` | `all` | Filter spotlight clips & hero stat card by role: `all`, `batting` (excludes dismissals; adds Strike Rate column), or `bowling`. |
+| `--max-clips N` | `8` | Maximum clips in the spotlight reel (`0` = include all matching clips). |
+| `--pill TEXT` | Auto | Override top pill label on the hero card (e.g. `"BATTING HIGHLIGHTS"`, `"BOWLING SPELL"`). |
+| `--no-tighten` | `false` | Keep exact visually-trimmed clip windows from `clips.json` without auto-tightening. |
+| `--music CHOICE` | From `clips.json` | Track in `assets/music/`, custom file path, or `none`. |
+| `--output PATH` | `output/<slug>_potm_<player>_reel.mp4` | Custom output MP4 path (`_cover.jpg` and `_caption.txt` are written beside it). |
+| `--hq` / `--no-hq` | `true` | Enable/disable `1080p`/`1440p` HQ clip fetch (automatically skipped on `post_live` streams). |
+| `--no-cache` | `false` | Ignore cached segments and re-encode fresh. |
 
 ### `recap` Flags (No-Video Matchday Recap Reel)
 
@@ -611,6 +632,7 @@ Other v3 behaviours: generic series labels such as bare `NCCA` are hidden; the i
 
 | Feature | Details |
 |---|---|
+| **Non-GSCC Neutral Branding, CricHeroes OCR & Single-Innings Partial Downloads (`v6.2`)** | Pass global `--neutral` (`config/neutral.yaml`) for clean midnight-slate & championship-gold branding with zero GSCC crests, handles, sponsor CTAs, or `#GSCC` tags (uses team monogram rings & `MATCH STANDOUTS`). `ticker_locator.py` & `ticker_ocr.py` auto-detect CricHeroes / generic bottom scorebars via local Apple Vision OCR and parse dash scores (`65-1`) and parenthesized overs (`(6.3)`). `prepare` supports `--player`, `--role batting\|bowling`, `--innings 1\|2` (auto-stopping OCR at the 2nd-innings reset), `--end-time`, and `--download-range 0-95m` (partial YouTube download via `--download-sections` with graceful `post_live` fallback, 12× concurrent fragments, and `source_trim_offset_sec` HQ timestamp alignment). `potm` adds `--role`, `--max-clips 0`, `--pill`, `--no-tighten`, and an automatic Strike Rate stat column. |
 | **No-Video Matchday Recap (`recap`, `v6.1`)** | When no YouTube stream exists, `gscc-highlights recap` builds an animated `16–22s` `1080×1920` reel (`Slide 1: MVP` → `1 slide per Top Performer` → `Centered Scorecard & Sponsor CTA`) from player photos + NCCA/manual stats, using **4-Step Smart Face-Aware Reframing** across 3 configurable photo modes (`fullbleed` #1 default, `blur-bg` #2 DSLR bokeh, `cutout` #3 3D studio spotlight), high-legibility `38px` scorecard player names, `1:1` Cover JPG, Caption, and optional `--slides` Carousel JPGs. |
 | **Matchday Pack: `blitz` & `potm --photo` (`v6`)** | Alongside the default Full Reel (`≤ 178s`), `gscc-highlights blitz <slug>` outputs a `~30s` Top-5 Explore Blitz reel, and `gscc-highlights potm <slug> --photo <path>` (or `render --pack --potm-photo <path>`) builds a Player of the Match spotlight reel featuring the player's photo + match stats on an animated HyperFrames `potm.html` hero card exported 1:1 as `<slug>_potm_<player>_cover.jpg`. |
 | **Full-screen `19.5:9` safe inset + `540px` upper centering (`v6`)** | `safe_left_x: 96` insets all cards away from the `~80–96px` side crop on taller `19.5:9` full-screen phones. Upper headers/crests (`y < 960`) sit dead-center on `540px` (`x=96..984`), while lower cards/scoreboards (`x=96..908`) clear both the left bezel and Instagram's right-rail buttons. |

@@ -26,24 +26,24 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: #000; 
 .abs { position: absolute; left: 0; width: 1080px; text-align: center; }
 .layer { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; }
 
-/* 80% GSCC Maroon/Gold + 20% pure Squad Sub-Brand Glow */
+/* 80% Club/Neutral Floodlight + 20% Squad Sub-Brand Glow */
 .bg-intro {
   background:
-    radial-gradient(ellipse 70% 38% at 18% 20%, rgba(158, 27, 27, 0.56), transparent 70%),
+    radial-gradient(ellipse 70% 38% at 18% 20%, color-mix(in srgb, var(--crimson-glow) 56%, transparent), transparent 70%),
     radial-gradient(ellipse 64% 34% at 86% 78%, color-mix(in srgb, var(--squad-accent) 34%, transparent), transparent 72%),
-    linear-gradient(180deg, #0e0c0b 0%, #1a0d0c 100%);
+    linear-gradient(180deg, var(--obsidian-deep) 0%, var(--surface-glass) 100%);
 }
 .bg-break {
   background:
-    radial-gradient(ellipse 58% 28% at 50% 44%, rgba(158, 27, 27, 0.62), transparent 72%),
+    radial-gradient(ellipse 58% 28% at 50% 44%, color-mix(in srgb, var(--crimson-glow) 62%, transparent), transparent 72%),
     radial-gradient(ellipse 52% 28% at 50% 68%, color-mix(in srgb, var(--squad-accent) 34%, transparent), transparent 74%),
-    linear-gradient(180deg, #0e0c0b 0%, #1a0d0c 100%);
+    linear-gradient(180deg, var(--obsidian-deep) 0%, var(--surface-glass) 100%);
 }
 .bg-outro {
   background:
-    radial-gradient(ellipse 52% 28% at 84% 20%, rgba(158, 27, 27, 0.58), transparent 72%),
+    radial-gradient(ellipse 52% 28% at 84% 20%, color-mix(in srgb, var(--crimson-glow) 58%, transparent), transparent 72%),
     radial-gradient(ellipse 56% 30% at 16% 76%, color-mix(in srgb, var(--squad-accent) 34%, transparent), transparent 74%),
-    linear-gradient(180deg, #1a0d0c 0%, #0e0c0b 100%);
+    linear-gradient(180deg, var(--surface-glass) 0%, var(--obsidian-deep) 100%);
 }
 
 .watermark {

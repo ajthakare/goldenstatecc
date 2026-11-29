@@ -9,7 +9,7 @@
       #bgvid { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; object-fit: cover; transform-origin: 50% 40%; }
       #scrim {
         background:
-          radial-gradient(ellipse 68% 36% at 22% 22%, rgba(150, 30, 25, 0.62), transparent 72%),
+          radial-gradient(ellipse 68% 36% at 22% 22%, color-mix(in srgb, var(--crimson-glow) 62%, transparent), transparent 72%),
           radial-gradient(ellipse 60% 34% at 80% 76%, color-mix(in srgb, var(--squad-accent) 32%, transparent), transparent 74%),
           linear-gradient(180deg, rgba(14, 10, 9, 0.88) 0%, rgba(14, 10, 9, 0.72) 48%, rgba(14, 10, 9, 0.94) 100%);
       }
@@ -84,7 +84,12 @@
       if (!C.hasBg) { $("bgvid").style.display = "none"; }
       if (C.watermark) { $("wm").src = C.watermark; } else { $("wm").style.display = "none"; }
 
-      $("crests").appendChild(crestImgs(C.crests, 96));
+      if (C.crests && C.crests.length) {
+        $("crests").appendChild(crestImgs(C.crests, 96));
+      } else {
+        $("crests").style.display = "none";
+        $("pill").style.marginTop = "4px";
+      }
       if (C.pill) $("pill").textContent = C.pill;
 
       const pInner = $("portrait-inner");
@@ -120,10 +125,15 @@
         $("kicker").style.display = "none";
       }
 
-      $("foot").innerHTML = esc(C.handle) + " &nbsp;•&nbsp; " + esc(C.website);
-      const card = $("card");
-      const cardBot = card.offsetTop + card.offsetHeight;
-      $("foot").style.top = Math.min(1452, Math.max(1408, Math.round(cardBot + 24))) + "px";
+      const footParts = [C.handle, C.website].filter((x) => x && String(x).trim());
+      if (footParts.length) {
+        $("foot").innerHTML = footParts.map(esc).join(" &nbsp;•&nbsp; ");
+        const card = $("card");
+        const cardBot = card.offsetTop + card.offsetHeight;
+        $("foot").style.top = Math.min(1452, Math.max(1408, Math.round(cardBot + 24))) + "px";
+      } else {
+        $("foot").style.display = "none";
+      }
 
       const tl = gsap.timeline({ paused: true });
       if (C.hasBg) tl.fromTo("#bgvid", { scale: 1.0 }, { scale: 1.07, duration: D, ease: "none" }, 0);

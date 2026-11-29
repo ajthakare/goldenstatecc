@@ -484,6 +484,8 @@ def _composite_crest_lockup(
     max_h: int,
 ) -> int:
     """Draw club + squad dual-crest lockup (or derby dual-squad) and return bottom y."""
+    if config.neutral:
+        return top_y
     c = config.colors
     draw = ImageDraw.Draw(canvas)
     team_a, team_b = _split_match_teams(match_info)
@@ -875,7 +877,9 @@ def _infer_max_balls(match_info: MatchInfo) -> int:
 
 
 def _gscc_perspective(match_info: MatchInfo, config: ClubConfig) -> str:
-    """Return 'win' | 'loss' | 'other' (no result yet, tie, or intra-club derby)."""
+    """Return 'win' | 'loss' | 'other' (no result yet, tie, neutral mode, or intra-club derby)."""
+    if config.neutral:
+        return "other"
     rt = " ".join((match_info.result_text or "").split())
     if not rt or match_info.is_derby:
         return "other"
@@ -959,10 +963,12 @@ def _intro_hook_text(
 
 
 def _potm_is_gscc(match_info: MatchInfo, config: ClubConfig, performers: Sequence[str]) -> bool:
-    """Player of the Match is shown prominently only when he is (very likely) a GSCC player."""
+    """Player of the Match is shown prominently when neutral or when he is a GSCC player."""
     p = " ".join((match_info.player_of_match or "").lower().split())
     if not p:
         return False
+    if config.neutral:
+        return True
     for perf in performers:
         if p in " ".join(perf.lower().split()):
             return True
@@ -1434,11 +1440,30 @@ def render_clip_top_overlay(
         top_panel.alpha_composite(Image.fromarray(halo, mode="RGBA"), (0, 0))
     img.alpha_composite(top_panel, (hdr_x1, hdr_y1))
 
-    # Left: Squad Crest (or GSCC Club Crest on derbies / fallback)
+    # Left: Squad Crest (or GSCC Club Crest on derbies, or sleek team monogram ring in neutral mode)
     crest_px = min(82, hdr_h - 28)
     crest = (
-        None if match_info.is_derby else _load_squad_logo(config, match_info.gscc_team, crest_px)
-    ) or _load_club_logo(config, crest_px)
+        None if (match_info.is_derby or config.neutral) else _load_squad_logo(config, match_info.gscc_team, crest_px)
+    )
+    if crest is None and config.has_club_logo():
+        crest = _load_club_logo(config, crest_px)
+    if crest is None:
+        # Neutral team monogram badge (e.g. 'AZ' / 'SX' from active batting team)
+        bat_tm, _ = _split_team_score(clip.score_text)
+        active_inn = next((i for i in match_info.innings if i.innings_number == clip.innings_number), None)
+        mono = _innings_monogram(active_inn, bat_tm or match_info.gscc_team or "CC")
+        badge = Image.new("RGBA", (crest_px, crest_px), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(badge)
+        bd.ellipse(
+            [(2, 2), (crest_px - 3, crest_px - 3)],
+            fill=_hex_rgba(c.surface_dark, 245),
+            outline=_hex_rgba(rim_hex, 230),
+            width=3,
+        )
+        f_mono = _load_font(config, max(18, int(crest_px * (0.31 if len(mono) >= 3 else 0.36))), "black")
+        mtw, mth, _ = _measure_tracked(bd, mono, f_mono)
+        _draw_text_top(bd, (crest_px - mtw) / 2.0, (crest_px - mth) / 2.0, mono, f_mono, _hex_rgba(c.gold_soft))
+        crest = badge
     img.alpha_composite(crest, (hdr_x1 + 18, hdr_y1 + (hdr_h - crest.height) // 2 + 2))
 
     # Right: Cache-Safe Live Match Phase Pill (or custom POTM/Blitz pill)
@@ -1643,10 +1668,15 @@ def render_clip_lower_card(
     draw.line([(pad_l, div_y), (cw - pad_r, div_y)], fill=_hex_rgba(c.gold_accent, 52), width=1)
 
     f_foot = _load_font(config, 20, "bold")
-    handle = config.instagram_handle
-    htw, hth, _ = _measure_tracked(draw, handle, f_foot)
-    foot_y = div_y + (52 - hth) // 2 - 2
-    _draw_text_top(draw, cw - pad_r - htw, foot_y, handle, f_foot, _hex_rgba(c.gold_accent))
+    handle = (config.instagram_handle or "").strip()
+    if handle:
+        htw, hth, _ = _measure_tracked(draw, handle, f_foot)
+        foot_y = div_y + (52 - hth) // 2 - 2
+        _draw_text_top(draw, cw - pad_r - htw, foot_y, handle, f_foot, _hex_rgba(c.gold_accent))
+    else:
+        htw = 0
+        _, hth, _ = _measure_tracked(draw, "Ag", f_foot)
+        foot_y = div_y + (52 - hth) // 2 - 2
 
     team_nm, _ = _split_team_score(clip.score_text)
     if clip.innings_number == 2:
@@ -1885,10 +1915,11 @@ def render_outro_card(
     )
     standouts_max_bot = 1235 if has_sponsor_box else 1355
 
-    # 6. GSCC standouts
+    # 6. Standouts
     if performers and cur_y < standouts_max_bot - 90:
         f_shdr = _load_font(config, 19, "extrabold")
-        _, sh_h = _draw_text_top(draw, bx + 4, cur_y, "GSCC STANDOUTS", f_shdr, _hex_rgba(c.gold_soft), tracking=5)
+        stand_hdr = "MATCH STANDOUTS" if config.neutral else "GSCC STANDOUTS"
+        _, sh_h = _draw_text_top(draw, bx + 4, cur_y, stand_hdr, f_shdr, _hex_rgba(c.gold_soft), tracking=5)
         cur_y += sh_h + 10
 
         p_row_h = 68
@@ -1992,17 +2023,19 @@ def render_outro_card(
         cur_y += sp_h
 
     # 8. Crisp footer strictly inside IG safe zone
-    f_foot = _load_font(config, 21, "bold")
-    foot_y = min(1450, max(1386, cur_y + 20))
-    _draw_centered_top(
-        draw,
-        cx_bot,
-        foot_y,
-        f"FOLLOW {config.instagram_handle}   •   {config.website}",
-        f_foot,
-        _hex_rgba(c.gold_soft),
-        tracking=1,
-    )
+    foot_parts = [p for p in [f"FOLLOW {config.instagram_handle}" if config.instagram_handle.strip() else "", config.website.strip()] if p]
+    if foot_parts:
+        f_foot = _load_font(config, 21, "bold")
+        foot_y = min(1450, max(1386, cur_y + 20))
+        _draw_centered_top(
+            draw,
+            cx_bot,
+            foot_y,
+            "   •   ".join(foot_parts),
+            f_foot,
+            _hex_rgba(c.gold_soft),
+            tracking=1,
+        )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(out_path)
@@ -2065,9 +2098,16 @@ def resolve_potm_profile(
     clips: Sequence[ClipSpec],
     config: ClubConfig,
     player_override: str | None = None,
+    *,
+    role: str = "all",
 ) -> tuple[str, list[ClipSpec], list[dict[str, str]], str]:
     """Resolve (player_name, matched_clips, stat_cols, summary_label) for a POTM / Hero Player Reel."""
+    role_norm = (role or "all").strip().lower()
     usable = [c for c in clips if c.status not in {"missing_in_video", "bulk_jump"} and c.duration_sec >= 1.5]
+    if role_norm == "batting":
+        usable = [c for c in usable if c.event_type in {"four", "six", "fifty", "hundred", "winning_shot"}]
+    elif role_norm == "bowling":
+        usable = [c for c in usable if c.event_type == "wicket"]
     enabled = [c for c in usable if c.enabled]
     performers = derive_standout_performers(match_info, enabled or usable, config)
 
@@ -2079,7 +2119,7 @@ def resolve_potm_profile(
         target = nm.strip()
     if not target and (enabled or usable):
         hero, _, _ = _decompose_clip_copy((enabled or usable)[0])
-        target = hero.strip() or "GSCC Standout"
+        target = hero.strip() or ("Standout" if config.neutral else "GSCC Standout")
 
     # Prefer enabled clips first; if fewer than 2 matched, also include valid cut_for_budget clips for that player!
     matched = [c for c in enabled if _clip_matches_player(c, target)]
@@ -2091,18 +2131,18 @@ def resolve_potm_profile(
     bat_stat = ""
     bowl_stat = ""
     for p in list(match_info.top_performers) + performers:
-        role, nm, st = _parse_performer_row(p)
+        role_p, nm, st = _parse_performer_row(p)
         _, vars_ = _name_variants(target)
         nm_norm = " " + re.sub(r"[^a-z0-9\s]", " ", nm.lower()) + " "
         if any(f" {v} " in nm_norm for v in vars_):
-            if role == "BOWL" and not bowl_stat:
+            if role_p == "BOWL" and not bowl_stat and role_norm != "batting":
                 bowl_stat = st
-            elif role == "BAT" and not bat_stat:
+            elif role_p == "BAT" and not bat_stat and role_norm != "bowling":
                 bat_stat = st
 
     wkts = sum(1 for c in matched if c.event_type == "wicket")
-    fours = sum(1 for c in matched if c.event_type == "four")
-    sixes = sum(1 for c in matched if c.event_type == "six")
+    fours = sum(1 for c in matched if c.event_type == "four" or (c.event_type in {"fifty", "hundred", "winning_shot"} and "FOUR" in (c.headline + " " + c.badge).upper()))
+    sixes = sum(1 for c in matched if c.event_type == "six" or (c.event_type in {"fifty", "hundred", "winning_shot"} and "SIX" in (c.headline + " " + c.badge).upper()))
     best_bat_runs = 0
     best_bat_badge = ""
     for c in matched:
@@ -2113,12 +2153,12 @@ def resolve_potm_profile(
                 best_bat_runs = int(m.group(1))
                 best_bat_badge = sb
 
-    if not bat_stat and best_bat_badge:
+    if not bat_stat and best_bat_badge and role_norm != "bowling":
         bat_stat = best_bat_badge
-    elif not bat_stat and (fours or sixes):
+    elif not bat_stat and (fours or sixes) and role_norm != "bowling":
         bits = ([f"{sixes}x6"] if sixes else []) + ([f"{fours}x4"] if fours else [])
         bat_stat = " • ".join(bits)
-    if not bowl_stat and wkts > 0:
+    if not bowl_stat and wkts > 0 and role_norm != "batting":
         bowl_stat = f"{wkts} WKT{'' if wkts == 1 else 'S'}"
 
     stat_cols: list[dict[str, str]] = []
@@ -2135,20 +2175,35 @@ def resolve_potm_profile(
         stat_cols.append({"big": big, "label": ov_lbl, "sub": sub_b})
         summary_parts.append(bowl_stat)
 
+    parsed_bat_runs: int | None = None
+    parsed_bat_balls: int | None = None
     if bat_stat:
-        m_bat = re.match(r"^(\d+\*?)\s*(?:\(([^)]+)\))?", bat_stat)
+        m_bat = re.match(r"^(\d+)(\*?)\s*(?:\(([^)]+)\))?", bat_stat)
         if m_bat:
-            big = m_bat.group(1)
-            bl_lbl = f"BATTING ({m_bat.group(2).upper()} BALLS)" if (m_bat.group(2) and m_bat.group(2).strip().isdigit()) else (f"BATTING ({m_bat.group(2).upper()})" if m_bat.group(2) else "WITH THE BAT")
+            parsed_bat_runs = int(m_bat.group(1))
+            big = m_bat.group(1) + m_bat.group(2)
+            bl_raw = (m_bat.group(3) or "").strip()
+            if bl_raw.isdigit():
+                parsed_bat_balls = int(bl_raw)
+                bl_lbl = f"BATTING ({bl_raw} BALLS)"
+            elif bl_raw:
+                bl_lbl = f"BATTING ({bl_raw.upper()})"
+            else:
+                bl_lbl = "WITH THE BAT"
         else:
             big = bat_stat.upper()
             bl_lbl = "BOUNDARIES"
-        bnd_bits = ([f"{sixes}x6"] if sixes else []) + ([f"{fours}x4"] if fours else [])
-        sub_bt = "  •  ".join(bnd_bits) if bnd_bits else "Match-winning knock"
+        bnd_bits = ([f"{fours}x4"] if fours else []) + ([f"{sixes}x6"] if sixes else [])
+        sub_bt = "  •  ".join(bnd_bits) if bnd_bits else "Standout knock"
         stat_cols.append({"big": big, "label": bl_lbl, "sub": sub_bt})
         summary_parts.append(bat_stat)
 
-    if len(stat_cols) == 1:
+    if len(stat_cols) == 1 and parsed_bat_runs is not None and parsed_bat_balls and parsed_bat_balls > 0:
+        sr = (parsed_bat_runs * 100.0) / parsed_bat_balls
+        bnd_runs = fours * 4 + sixes * 6
+        sub_sr = f"{bnd_runs} runs in boundaries" if bnd_runs > 0 else f"{len(matched)} highlight clips"
+        stat_cols.append({"big": f"{sr:.1f}", "label": "STRIKE RATE", "sub": sub_sr})
+    elif len(stat_cols) == 1:
         head_out, _ = _result_headline(match_info, config, clips=clips)
         persp = _gscc_perspective(match_info, config)
         if persp == "win" and head_out.startswith("WON BY "):
@@ -2158,7 +2213,7 @@ def resolve_potm_profile(
     if not stat_cols:
         stat_cols.append({"big": "MVP", "label": "STANDOUT PERFORMANCE", "sub": match_info.gscc_team})
 
-    summary_label = " & ".join(summary_parts) if summary_parts else "Player of the Match"
+    summary_label = " & ".join(summary_parts) if summary_parts else ("Batting Highlights" if role_norm == "batting" else "Player of the Match")
     return target, matched, stat_cols, summary_label
 
 
@@ -2171,6 +2226,8 @@ def render_potm_intro_card(
     stat_cols: Sequence[dict[str, str]],
     photo_path: Path | None = None,
     kicker: str = "",
+    pill_text: str = "PLAYER OF THE MATCH",
+    match_line: str | None = None,
 ) -> Path:
     """Static Pillow fallback for the POTM Player Photo Hero Card + 1:1 Cover."""
     w = config.width
@@ -2197,11 +2254,11 @@ def render_potm_intro_card(
 
     crest_bot = _composite_crest_lockup(img, match_info, config, cx, 262, 96)
     f_pill = _load_font(config, 22, "black")
-    pill_txt = "PLAYER OF THE MATCH"
+    pill_txt = (pill_text or "PLAYER OF THE MATCH").upper()
     ptw, pth, _ = _measure_tracked(draw, pill_txt, f_pill, tracking=3)
     pw, ph = ptw + 64, pth + 22
     pill = _make_clipped_panel(pw, ph, radius=ph // 2, fill_top=_hex_rgba(c.gold_soft, 255), fill_bot=_hex_rgba(c.gold_accent, 255))
-    py = crest_bot + 22
+    py = crest_bot + (14 if crest_bot == 262 else 22)
     img.alpha_composite(pill, (cx - pw // 2, py))
     _draw_centered_top(draw, cx, py + (ph - pth) // 2, pill_txt, f_pill, _hex_rgba(c.obsidian_deep), tracking=3)
 
@@ -2228,7 +2285,7 @@ def render_potm_intro_card(
         except Exception:
             placed_photo = False
 
-    if not placed_photo:
+    if not placed_photo and not config.neutral:
         fb = _load_squad_logo(config, tname, int(ring_d * 0.68)) or _load_club_logo(config, int(ring_d * 0.68))
         img.alpha_composite(fb, (cx - fb.width // 2, ring_y + (ring_d - fb.height) // 2))
 
@@ -2237,7 +2294,7 @@ def render_potm_intro_card(
     y = _draw_centered_top(draw, cx, y, player_name.upper(), f_nm, _hex_rgba(c.pure_white))
 
     opp = match_info.opponent_team or ""
-    mline = f"{match_info.gscc_team}  •  vs {opp}" if opp else match_info.title
+    mline = match_line if match_line is not None else (f"{match_info.gscc_team}  •  vs {opp}" if opp else match_info.title)
     f_ml = _fit_font(draw, config, mline, bw - 80, 26, 18, "bold")
     y = _draw_centered_top(draw, cx, y + 12, mline, f_ml, _hex_rgba(c.gold_soft))
 
@@ -2248,7 +2305,7 @@ def render_potm_intro_card(
         st_w, st_h, radius=24, fill_top=_hex_rgba("#0E0B0A", 242), outline=_hex_rgba(c.gold_accent, 175), outline_width=2
     )
     img.alpha_composite(st_panel, (st_x, st_y))
-    cols = list(stat_cols[:2]) or [{"big": "POTM", "label": "MATCH WINNER", "sub": ""}]
+    cols = list(stat_cols[:2]) or [{"big": "MVP", "label": "STANDOUT", "sub": ""}]
     col_w = st_w // len(cols)
     for idx, sc in enumerate(cols):
         ccx = st_x + idx * col_w + col_w // 2
@@ -2269,8 +2326,10 @@ def render_potm_intro_card(
         f_k = _fit_font(draw, config, kicker, bw - 100, 20, 15, "extrabold", tracking=2)
         _draw_centered_top(draw, cx, st_y + st_h + 26, kicker, f_k, _hex_rgba(c.gold_soft), tracking=2)
 
-    f_foot = _load_font(config, 22, "bold")
-    _draw_centered_top(draw, cx, 1418, f"{config.instagram_handle}   •   {config.website}", f_foot, _hex_rgba(c.gold_soft))
+    foot_parts = [p for p in [config.instagram_handle.strip(), config.website.strip()] if p]
+    if foot_parts:
+        f_foot = _load_font(config, 22, "bold")
+        _draw_centered_top(draw, cx, 1418, "   •   ".join(foot_parts), f_foot, _hex_rgba(c.gold_soft))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if out_path.suffix.lower() in {".jpg", ".jpeg"}:

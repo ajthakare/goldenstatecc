@@ -82,16 +82,23 @@ def _sponsor_line(config: ClubConfig) -> str:
     return ""
 
 
-def _hashtags(mi) -> str:
-    tags = list(BASE_TAGS)
-    squad = re.sub(r"[^A-Za-z0-9]", "", mi.gscc_team or "")
-    if squad:
-        tags.insert(2, f"#{squad}")
+def _hashtags(mi, config: ClubConfig | None = None) -> str:
+    if config is not None and config.neutral:
+        tags = ["#CricketHighlights", "#CricketReels", "#Cricket", "#T20"]
+        for tname in (mi.gscc_team, mi.opponent_team):
+            tok = re.sub(r"[^A-Za-z0-9]", "", tname or "")
+            if tok and len(tok) >= 3:
+                tags.insert(0, f"#{tok}")
+    else:
+        tags = list(BASE_TAGS)
+        squad = re.sub(r"[^A-Za-z0-9]", "", mi.gscc_team or "")
+        if squad:
+            tags.insert(2, f"#{squad}")
     series_tokens = [t for t in _clean_series(mi).split() if re.fullmatch(r"[A-Za-z0-9]+", t) and not t.isdigit()]
     if series_tokens:
-        tags.insert(3, "#" + "".join(series_tokens[:4]))
+        tags.insert(min(3, len(tags)), "#" + "".join(series_tokens[:4]))
     elif "ncca" in (mi.series or "").lower():
-        tags.insert(3, "#NCCA")
+        tags.insert(min(3, len(tags)), "#NCCA")
     seen, out = set(), []
     for t in tags:
         if t.lower() not in seen:
@@ -122,12 +129,17 @@ def build_caption(manifest: ProjectManifest, config: ClubConfig, *, prefix_heade
     sp_line = _sponsor_line(config)
     if sp_line:
         lines += ["", sp_line]
+    footer_lines: list[str] = []
+    if config.instagram_handle.strip():
+        club_lbl = f"{config.short_name} " if config.short_name.strip() else ""
+        footer_lines.append(f"Follow {config.instagram_handle} for every {club_lbl}match 🏏")
+    if config.website.strip():
+        footer_lines.append(f"🔗 {config.website}")
+    if footer_lines:
+        lines += ["", *footer_lines]
     lines += [
         "",
-        f"Follow {config.instagram_handle} for every GSCC match 🏏",
-        f"🔗 {config.website}",
-        "",
-        _hashtags(mi),
+        _hashtags(mi, config),
     ]
     return "\n".join(lines).strip() + "\n"
 

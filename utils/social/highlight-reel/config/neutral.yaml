@@ -1,0 +1,144 @@
+# Neutral Broadcast Highlights Profile (Non-GSCC Teams / Generic Player Reels)
+# Sleek midnight-slate stadium floodlight + championship gold palette with zero club branding.
+
+club:
+  neutral: true
+  name: ""
+  short_name: ""
+  tagline: ""
+  website: ""
+  instagram_handle: ""
+  logo_path: ""
+  squad_logos: {}
+  squad_themes: {}
+  font_variable_path: "assets/fonts/Inter-Variable.woff2"
+  font_regular_path: "assets/fonts/Inter-Regular.ttf"
+  font_bold_path: "assets/fonts/Inter-Bold.ttf"
+  font_extrabold_path: "assets/fonts/Inter-ExtraBold.ttf"
+  colors:
+    maroon_primary: "#1E3A5F"
+    maroon_hover: "#2B507E"
+    maroon_dark: "#13263F"
+    crimson_signal: "#D92B2B"
+    crimson_glow: "#1E3A5F"
+    gold_accent: "#C9A227"
+    gold_bright: "#D4AF37"
+    gold_soft: "#E9C86B"
+    obsidian: "#111622"
+    obsidian_deep: "#0B0F17"
+    surface_dark: "#182030"
+    surface_glass: "#121824"
+    warm_white: "#F8FAFC"
+    pure_white: "#FFFFFF"
+    muted_text: "#A3B1C6"
+  squad_patterns: []
+
+paths:
+  workspace_dir: "../workspace"
+  output_dir: "../output"
+
+selection:
+  default_mode: "both"
+  max_duration_sec: 178.0
+  derby_max_duration_sec: 240.0
+  target_duration_sec: 170.0
+  intro_sec: 2.4
+  innings_break_sec: 2.8
+  outro_sec: 5.5
+  card_transition_sec: 0.25
+  transition_sec: 0.0
+  clip_durations:
+    four: 5.0
+    six: 5.5
+    wicket: 6.0
+    fifty: 6.5
+    hundred: 7.5
+    winning_shot: 7.0
+  priority_weights:
+    hundred: 100
+    winning_shot: 96
+    fifty: 92
+    six: 80
+    wicket: 80
+    four: 55
+  min_innings_share: 0.30
+  min_wicket_share: 0.25
+  min_wickets_for_floor: 4
+  first_player_bonus: 6
+  multi_shot_batter_first_bonus: 10
+  batter_diminishing_penalties: [0, 0, 0, -12, -22, -32]
+  squeeze_before_drop: true
+  squeeze_max_overage_sec: 18.0
+  min_four_sec: 4.2
+  min_six_sec: 4.8
+
+sync:
+  coarse_sample_sec: 4.0
+  pixel_diff_threshold: 2.5
+  bulk_jump_max_balls: 2
+  bulk_jump_max_runs: 8
+  boundary_lookback_min_sec: 3.0
+  boundary_lookback_max_sec: 32.0
+  boundary_default_offset_sec: 14.0
+  wicket_lookback_min_sec: 5.0
+  wicket_lookback_max_sec: 65.0
+  wicket_default_offset_sec: 30.0
+  wicket_preview_offsets_sec: [-30, -22, -15, -8, -3]
+
+audio:
+  music_dir: "assets/music"
+  default_music: "default_hype_beat.wav"
+  ground_gain: 1.0
+  music_db: -11.0
+  crossfade_sec: 0.18
+  target_lufs: -14.0
+  true_peak_db: -1.5
+  ground_target_lufs: -19.0
+  enable_ducking: true
+  enable_sfx: true
+
+render:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_y: 520
+  video_width: 1080
+  video_height: 608
+  safe_top_y: 220
+  safe_bottom_y: 1480
+  safe_left_x: 96
+  safe_right_x: 910
+  framing_mode: auto
+  intro_backdrop: sharp
+  intro_crop_top: 0.76
+  card_engine: hyperframes
+  card_reveal_delay_sec: 0.8
+  card_slide_sec: 0.32
+  export_cover_jpg: true
+  recap_bg_mode: fullbleed
+  recap_mvp_sec: 5.0
+  recap_performer_sec: 4.0
+  recap_scorecard_sec: 5.5
+  recap_export_slides: false
+  hq_clip_fetch: true
+  hq_max_height: 1440
+  sharpen_amount: 0.42
+  prefer_videotoolbox: true
+  video_bitrate: "8M"
+  crf: 18
+  audio_bitrate: "192k"
+
+sponsor_cta:
+  enabled: false
+  badge: ""
+  headline: ""
+  subtext: ""
+  caption_line: ""
+
+sponsors:
+  platinum:
+    name: ""
+    subtitle: ""
+    handle: ""
+    logo_path: ""
+  gold: []

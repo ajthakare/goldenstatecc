@@ -92,7 +92,12 @@
       const D = C.duration;
       if (C.watermark) { $("wm").src = C.watermark; } else { $("wm").style.display = "none"; }
 
-      $("o-crests").appendChild(crestImgs(C.crests, 102));
+      if (C.crests && C.crests.length) {
+        $("o-crests").appendChild(crestImgs(C.crests, 102));
+      } else {
+        $("o-crests").style.display = "none";
+        $("o-pill").style.marginTop = "6px";
+      }
       const pillEl = $("o-pilltxt");
       pillEl.textContent = C.status;
       if (C.isLoss) pillEl.className = "pill-fight";
@@ -163,7 +168,7 @@
 
       const stand = $("o-stand");
       if (C.standouts && C.standouts.length) {
-        $("o-stand-h").textContent = "GSCC STANDOUTS";
+        $("o-stand-h").textContent = C.standoutsHeading || "GSCC STANDOUTS";
         C.standouts.forEach((s) => {
           const row = el("div", "srow");
           row.appendChild(el("div", "tag " + (s.role === "BOWL" ? "tag-bowl" : "tag-bat"), esc(s.role)));
@@ -239,9 +244,14 @@
         spWrap.style.display = "none";
       }
 
-      $("foot").innerHTML = "FOLLOW " + esc(C.handle) + " &nbsp;•&nbsp; " + esc(C.website);
-      const stackBottom = stack.offsetTop + stack.offsetHeight;
-      $("foot").style.top = Math.min(1450, Math.max(1380, Math.round(stackBottom + 22))) + "px";
+      const footParts = [C.handle ? ("FOLLOW " + C.handle) : "", C.website].filter((x) => x && String(x).trim());
+      if (footParts.length) {
+        $("foot").innerHTML = footParts.map(esc).join(" &nbsp;•&nbsp; ");
+        const stackBottom = stack.offsetTop + stack.offsetHeight;
+        $("foot").style.top = Math.min(1450, Math.max(1380, Math.round(stackBottom + 22))) + "px";
+      } else {
+        $("foot").style.display = "none";
+      }
 
       const tl = gsap.timeline({ paused: true });
       tl.fromTo("#o-crests", { opacity: 0, scale: 0.75 }, { opacity: 1, scale: 1, duration: 0.45, ease: "back.out(1.6)" }, 0.0);

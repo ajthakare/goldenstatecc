@@ -47,9 +47,21 @@ from gscc_highlights.ticker_ocr import (
     build_ticker_only_match_and_balls,
     scan_video_ticker,
 )
-from gscc_highlights.video_io import fetch_youtube_title, ingest_videos, probe_video
+from gscc_highlights.video_io import fetch_youtube_title, ingest_videos, parse_download_range, probe_video
 
 console = Console()
+
+
+def _load_cli_config(args: argparse.Namespace) -> ClubConfig:
+    if args.config:
+        return load_config(args.config)
+    if getattr(args, "neutral", False):
+        from gscc_highlights.config import find_repo_root
+
+        neutral_yaml = find_repo_root() / "config" / "neutral.yaml"
+        if neutral_yaml.exists():
+            return load_config(neutral_yaml)
+    return load_config(None)
 
 
 def _slugify(text: str) -> str:
@@ -57,7 +69,7 @@ def _slugify(text: str) -> str:
 
 
 def _cmd_music(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     tracks = list_music_tracks(cfg)
     console.print(f"[bold yellow]Available music tracks in {cfg.resolve(cfg.music_dir)}:[/bold yellow]")
     for i, t in enumerate(tracks, start=1):
@@ -187,7 +199,7 @@ def _prompt_ncca_fallback(
 
 
 def _run_prepare(args: argparse.Namespace) -> tuple[Path, ProjectManifest]:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     youtube_urls: list[str] = list(args.youtube or [])
     local_videos: list[Path] = [Path(p).expanduser().resolve() for p in (args.video or [])]
     if not youtube_urls and not local_videos:
@@ -255,7 +267,25 @@ def _run_prepare(args: argparse.Namespace) -> tuple[Path, ProjectManifest]:
     match_dir = cfg.workspace_root / slug
     match_dir.mkdir(parents=True, exist_ok=True)
 
-    # Step 3: Download / Probe Videos (supports multi-part streams)
+    # Step 3: Download / Probe Videos (supports multi-part streams & partial single-innings ranges)
+    dl_range_raw = getattr(args, "download_range", None)
+    dl_range = parse_download_range(dl_range_raw) if dl_range_raw else None
+    end_time_val = getattr(args, "end_time", None)
+    if dl_range is None and end_time_val is not None:
+        dl_range = (max(0.0, float(args.start_time or 0.0)), float(end_time_val))
+
+    innings_filter = getattr(args, "innings", None)
+    player_filter = getattr(args, "player", None)
+    role_filter = getattr(args, "role", "all") or "all"
+    stop_after_inn1 = innings_filter == 1
+    if not stop_after_inn1 and ncca_loaded is not None:
+        pre_mode = args.mode or ("both" if (match_info.is_derby or player_filter) else cfg.default_mode)
+        pre_cands = extract_highlight_candidates(
+            match_info, balls, cfg, mode=pre_mode, player_filter=player_filter, role_filter=role_filter, innings_filter=innings_filter
+        )
+        if pre_cands and all(c.ball_event.innings_number == 1 for c in pre_cands):
+            stop_after_inn1 = True
+
     console.print(f"[bold]Ingesting video(s) into {match_dir}...[/bold]")
     video_parts = ingest_videos(
         youtube_urls=youtube_urls,
@@ -263,11 +293,15 @@ def _run_prepare(args: argparse.Namespace) -> tuple[Path, ProjectManifest]:
         workspace_dir=match_dir,
         cookies_from_browser=args.cookies_from_browser,
         explicit_start_offset=args.start_time,
+        explicit_end_offset=end_time_val,
+        download_range=dl_range,
     )
     for vp in video_parts:
+        end_lbl = f" to {vp.end_offset_sec:.0f}s" if vp.end_offset_sec is not None else ""
+        trim_lbl = f", source offset +{vp.source_trim_offset_sec:.0f}s" if vp.source_trim_offset_sec > 0 else ""
         console.print(
             f"  Part {vp.index + 1}: {Path(vp.local_path).name} "
-            f"({vp.width}x{vp.height}, {vp.duration_sec / 60:.1f} min, scan from {vp.start_offset_sec:.0f}s)"
+            f"({vp.width}x{vp.height}, {vp.duration_sec / 60:.1f} min, scan from {vp.start_offset_sec:.0f}s{end_lbl}{trim_lbl})"
         )
 
     # Step 4: Locate Ticker & Run Local Zero-Quota OCR Scan (cached in ocr_readings.json!)
@@ -300,7 +334,13 @@ def _run_prepare(args: argparse.Namespace) -> tuple[Path, ProjectManifest]:
                 pct = min(100.0, (ts / max(1.0, dur)) * 100.0)
                 console.print(f"    {pct:5.1f}% ({ts / 60:.1f}/{dur / 60:.1f} min) — OCR calls: {ocrs}, parsed: {parsed}")
 
-            rds = scan_video_ticker(vp, boxes_by_video[vp.index], cfg, progress_cb=_prog)
+            rds = scan_video_ticker(
+                vp,
+                boxes_by_video[vp.index],
+                cfg,
+                progress_cb=_prog,
+                stop_after_innings_1=stop_after_inn1,
+            )
             console.print(f"  Captured {len(rds)} unique score states on Part {vp.index + 1}.")
             all_readings.extend(rds)
         ocr_cache_file.write_text(json.dumps([asdict(r) for r in all_readings], indent=2), encoding="utf-8")
@@ -313,9 +353,17 @@ def _run_prepare(args: argparse.Namespace) -> tuple[Path, ProjectManifest]:
         if args.title:
             match_info.title = args.title
 
-    mode = args.mode or ("both" if match_info.is_derby else cfg.default_mode)
+    mode = args.mode or ("both" if (match_info.is_derby or player_filter) else cfg.default_mode)
     cap_sec = effective_max_duration_sec(cfg, is_derby=match_info.is_derby, override=args.max_duration)
-    candidates = extract_highlight_candidates(match_info, balls, cfg, mode=mode)
+    candidates = extract_highlight_candidates(
+        match_info,
+        balls,
+        cfg,
+        mode=mode,
+        player_filter=player_filter,
+        role_filter=role_filter,
+        innings_filter=innings_filter,
+    )
 
     # Align ALL candidates first (in-memory) so missing/bulk-jump balls never steal budget from real clips!
     clips = align_highlights_to_readings(candidates, all_readings, match_info, cfg)
@@ -401,7 +449,7 @@ def _guarded_output(raw: str | None, cfg: ClubConfig) -> Path | None:
 
 
 def _cmd_tweak(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     clips_json = match_dir / "clips.json"
     manifest = ProjectManifest.load(clips_json)
@@ -497,7 +545,7 @@ def _cmd_tweak(args: argparse.Namespace) -> int:
 
 def _cmd_reselect(args: argparse.Namespace) -> int:
     """Re-run Selection v2 on an existing workspace's clips.json (e.g. for a 90s or 178s cut)."""
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     clips_json = match_dir / "clips.json"
     manifest = ProjectManifest.load(clips_json)
@@ -547,7 +595,7 @@ def _cmd_framing(args: argparse.Namespace) -> int:
     """Show / re-detect / override the per-match video framing (crop window applied to every clip)."""
     from gscc_highlights.video_io import get_ffmpeg_paths
 
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     manifest = ProjectManifest.load(match_dir / "clips.json")
     if args.height is not None or args.center is not None:
@@ -567,7 +615,7 @@ def _cmd_framing(args: argparse.Namespace) -> int:
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     manifest = ProjectManifest.load(match_dir / "clips.json")
 
@@ -660,7 +708,7 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
 def _cmd_caption(args: argparse.Namespace) -> int:
     """(Re)write the Instagram caption + hashtags for a match without re-rendering."""
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     manifest = ProjectManifest.load(match_dir / "clips.json")
     out = _guarded_output(args.output, cfg) or cfg.output_root / f"{manifest.match_info.slug}_reel.mp4"
@@ -672,7 +720,7 @@ def _cmd_caption(args: argparse.Namespace) -> int:
 
 def _cmd_consolidate(args: argparse.Namespace) -> int:
     """Merge stray workspace/ + output/ folders into the single canonical ones (dry-run unless --apply)."""
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     plan, conflicts = consolidate(cfg, apply=bool(args.apply))
     if not plan and not conflicts:
         console.print(f"[green]Nothing to do: only {cfg.workspace_root} and {cfg.output_root} exist.[/green]")
@@ -688,7 +736,7 @@ def _cmd_consolidate(args: argparse.Namespace) -> int:
 
 
 def _cmd_filmstrips(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     manifest = ProjectManifest.load(match_dir / "clips.json")
     win_ov: tuple[float, float] | None = None
@@ -723,7 +771,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_blitz(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     manifest = ProjectManifest.load(match_dir / "clips.json")
     out_path = _guarded_output(args.output, cfg)
@@ -745,32 +793,43 @@ def _cmd_blitz(args: argparse.Namespace) -> int:
 
 
 def _cmd_potm(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
     match_dir = _resolve_match_dir(args.match_dir, cfg)
     manifest = ProjectManifest.load(match_dir / "clips.json")
     out_path = _guarded_output(args.output, cfg)
     photo_p = Path(args.photo) if args.photo else None
-    console.print("[bold]Rendering Player of the Match Spotlight Reel + Photo Cover...[/bold]")
+    console.print("[bold]Rendering Player Spotlight Reel + Photo Cover...[/bold]")
     mp4, cov, who, summary = render_potm_reel(
         manifest,
         match_dir,
         cfg,
         photo_path=photo_p,
         player_override=args.player,
+        role=getattr(args, "role", "all") or "all",
+        max_clips=getattr(args, "max_clips", 8),
+        pill_text=getattr(args, "pill", None),
+        tighten=not bool(getattr(args, "no_tighten", False)),
         output_path=out_path,
         music_override=args.music,
         no_cache=args.no_cache,
         hq_clips=getattr(args, "hq", True),
     )
     probed = probe_video(mp4)
+    role_norm = (getattr(args, "role", "all") or "all").strip().lower()
+    if role_norm == "batting":
+        cap_hdr = f"🏏 Batting Highlights: {who} ({summary}) — {manifest.match_info.title}!"
+    elif role_norm == "bowling":
+        cap_hdr = f"🔥 Bowling Highlights: {who} ({summary}) — {manifest.match_info.title}!"
+    else:
+        cap_hdr = f"🏅 Player of the Match: {who} ({summary}) — {manifest.match_info.title}!"
     cap_path = write_caption(
         manifest,
         cfg,
         mp4,
-        prefix_header=f"🏅 Player of the Match: {who} ({summary}) — {manifest.match_info.title}!",
+        prefix_header=cap_hdr,
     )
     console.print(
-        f"[bold green]POTM Reel ready![/bold green] {mp4} ({probed.duration_sec:.1f}s)\n"
+        f"[bold green]Player Reel ready![/bold green] {mp4} ({probed.duration_sec:.1f}s)\n"
         f"  Player:    {who} ({summary})\n"
         f"  Cover JPG: {cov}\n"
         f"  Caption:   {cap_path}"
@@ -780,7 +839,7 @@ def _cmd_potm(args: argparse.Namespace) -> int:
 
 def _cmd_recap(args: argparse.Namespace) -> int:
     """Render a No-Video Matchday Recap Reel from NCCA scorecard and/or manual performer stats + photos."""
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args)
 
     # 1) Load base MatchInfo & BallEvents from existing match_dir, NCCA source, or pure manual CLI flags
     mi: MatchInfo | None = None
@@ -944,6 +1003,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Local zero-quota-burn Instagram Reels highlights generator for GSCC.",
     )
     p.add_argument("--config", default=None, help="Optional path to custom club.yaml")
+    p.add_argument("--neutral", action="store_true", help="Use clean neutral broadcast branding (config/neutral.yaml, no GSCC logos/handles/CTA)")
     sub = p.add_subparsers(dest="command", required=True)
 
     def _add_ingest_args(sp: argparse.ArgumentParser) -> None:
@@ -952,10 +1012,19 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--ncca", default=None, help="NCCA match results URL")
         sp.add_argument("--ncca-file", default=None, help="Browser-saved NCCA Ball-by-Ball HTML file")
         sp.add_argument("--ncca-excel", default=None, help="NCCA Export Excel (.xlsx) scorecard file")
-        sp.add_argument("--ncca-json", default=None, help="Structured NCCA match JSON file")
+        sp.add_argument("--ncca-json", default=None, help="Structured NCCA/CricHeroes match JSON file")
         sp.add_argument("--mode", choices=["gscc-only", "both"], default=None, help="Highlight scope (default: gscc-only, auto 'both' on GSCC derbies)")
+        sp.add_argument("--player", default=None, help="Filter highlights to a single player (e.g. 'Partha Choudhary')")
+        sp.add_argument("--role", choices=["all", "batting", "bowling"], default="all", help="Event scope when filtering (default: all)")
+        sp.add_argument("--innings", type=int, choices=[1, 2], default=None, help="Limit highlights & OCR scan to a single innings (1 or 2)")
         sp.add_argument("--music", default=None, help="Music track name in assets/music/, custom audio file path, or 'none'")
         sp.add_argument("--start-time", type=float, default=None, help="Override scan start offset in seconds")
+        sp.add_argument("--end-time", type=float, default=None, help="Optional end offset in seconds (also trims YouTube download when supported)")
+        sp.add_argument(
+            "--download-range",
+            default=None,
+            help="Download only a time slice of the YouTube stream (e.g. '0-95m', '0-5700', '1:25:00-end'); auto-falls back if stream is post-live",
+        )
         sp.add_argument("--ticker-box", default=None, help="Manual center scorebox override 'x,y,w,h'")
         sp.add_argument("--max-duration", type=float, default=None, help="Override max reel duration (default 178s; 240s on GSCC derbies)")
         sp.add_argument("--title", default=None, help="Override match title shown on intro/header")
@@ -1042,10 +1111,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_blitz.add_argument("--hq", action=argparse.BooleanOptionalAction, default=True, help="Enable 1080p/1440p HQ clip fetch")
     sp_blitz.set_defaults(func=_cmd_blitz)
 
-    sp_potm = sub.add_parser("potm", help="Render a Player of the Match spotlight reel + HyperFrames player-photo cover")
+    sp_potm = sub.add_parser("potm", help="Render a Player Spotlight / POTM reel + HyperFrames player-photo cover")
     sp_potm.add_argument("match_dir", help="Match slug or path to workspace/<match_slug>")
-    sp_potm.add_argument("--photo", default=None, help="Path to player photo (featured on HyperFrames POTM intro card + Cover JPG)")
-    sp_potm.add_argument("--player", default=None, help="Override player name (defaults to MatchInfo.player_of_match / top GSCC standout)")
+    sp_potm.add_argument("--photo", default=None, help="Path to player photo (featured on HyperFrames hero card + Cover JPG)")
+    sp_potm.add_argument("--player", default=None, help="Override player name (defaults to MatchInfo.player_of_match / top standout)")
+    sp_potm.add_argument("--role", choices=["all", "batting", "bowling"], default="all", help="Filter spotlight clips by role (default: all)")
+    sp_potm.add_argument("--max-clips", type=int, default=8, help="Max clips in spotlight reel (0 = all matching clips, default: 8)")
+    sp_potm.add_argument("--pill", default=None, help="Override intro pill label (e.g. 'BATTING HIGHLIGHTS')")
+    sp_potm.add_argument("--no-tighten", action="store_true", help="Keep exact visually-trimmed clip windows without auto-tightening")
     sp_potm.add_argument("--music", default=None, help="Override music track / custom path / 'none'")
     sp_potm.add_argument("--output", default=None, help="Custom output MP4 path")
     sp_potm.add_argument("--no-cache", action="store_true", help="Ignore cached segments")

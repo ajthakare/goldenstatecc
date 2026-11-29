@@ -477,8 +477,9 @@ def _render_single_clip(
     hq_src = str(hq_cached_mp4) if (hq_cached_mp4 is not None and hq_cached_mp4.exists()) else hq_video_url
     if hq_src:
         is_remote = hq_cached_mp4 is None or not hq_cached_mp4.exists()
+        remote_ss = clip.start_sec + float(getattr(video_part, "source_trim_offset_sec", 0.0) or 0.0)
         hq_in_prefix = (
-            ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3", "-ss", f"{clip.start_sec:.3f}", "-t", f"{dur:.3f}"]
+            ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3", "-ss", f"{remote_ss:.3f}", "-t", f"{dur:.3f}"]
             if is_remote
             else ["-t", f"{dur:.3f}"]
         )
@@ -1121,9 +1122,10 @@ def render_reel(
         hq_cached_mp4: Path | None = None
         if hq_url and not (clip_mp4.exists() and clip_mp4.stat().st_size > 20_000):
             # Two-tier raw HQ clip cache: immune to clip_idx / total_clips / headline changes!
-            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, clip.start_sec, clip.duration_sec)
+            remote_start = clip.start_sec + float(getattr(vp, "source_trim_offset_sec", 0.0) or 0.0)
+            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, remote_start, clip.duration_sec)
             hq_cached_mp4 = _fetch_cached_hq_clip(
-                ffmpeg, hq_url, clip.start_sec, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4"
+                ffmpeg, hq_url, remote_start, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4"
             )
 
         _render_single_clip(
@@ -1385,8 +1387,9 @@ def render_blitz_reel(
         clip_mp4 = cache_dir / f"blitz_clip_{clip.clip_id:02d}_{ckey}.mp4"
         hq_cached_mp4 = None
         if hq_url and not (clip_mp4.exists() and clip_mp4.stat().st_size > 20_000):
-            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, clip.start_sec, clip.duration_sec)
-            hq_cached_mp4 = _fetch_cached_hq_clip(ffmpeg, hq_url, clip.start_sec, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4")
+            remote_start = clip.start_sec + float(getattr(vp, "source_trim_offset_sec", 0.0) or 0.0)
+            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, remote_start, clip.duration_sec)
+            hq_cached_mp4 = _fetch_cached_hq_clip(ffmpeg, hq_url, remote_start, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4")
 
         _render_single_clip(ffmpeg, vp, clip, top_png, low_png, clip_mp4, blitz_cfg, framing=framing, layout=layout, hq_video_url=hq_url, hq_cached_mp4=hq_cached_mp4, backdrop_png=backdrop_png)
         segment_paths.append(clip_mp4)
@@ -1431,6 +1434,10 @@ def render_potm_reel(
     *,
     photo_path: Path | None = None,
     player_override: str | None = None,
+    role: str = "all",
+    max_clips: int = 8,
+    pill_text: str | None = None,
+    tighten: bool = True,
     output_path: Path | None = None,
     music_override: str | None = None,
     no_cache: bool = False,
@@ -1451,16 +1458,20 @@ def render_potm_reel(
     mi: MatchInfo = manifest.match_info
     part_map = {vp.index: vp for vp in manifest.video_parts}
     player_name, matched_raw, stat_cols, summary_label = resolve_potm_profile(
-        mi, manifest.clips, config, player_override=player_override
+        mi, manifest.clips, config, player_override=player_override, role=role
     )
     matched_valid = [c for c in matched_raw if c.source_video_index in part_map]
     if not matched_valid:
         raise ValueError(f"No highlight clips found for player '{player_name}' in clips.json.")
 
-    # Keep individual POTM spotlight punchy (~20–45s total)
+    # Keep individual spotlight punchy (or keep all clips when max_clips <= 0)
     potm_intro_sec = 2.6
-    max_per_clip = 4.6 if len(matched_valid) > 5 else 5.8
-    chosen = [_tighten_clip_window(c, part_map[c.source_video_index], max_per_clip) for c in matched_valid[:8]]
+    selected_raw = matched_valid if max_clips <= 0 else matched_valid[:max_clips]
+    if tighten:
+        max_per_clip = 4.6 if len(selected_raw) > 5 else 5.8
+        chosen = [_tighten_clip_window(c, part_map[c.source_video_index], max_per_clip) for c in selected_raw]
+    else:
+        chosen = [dc_replace(c) for c in selected_raw]
 
     enabled_pool = [c for c in manifest.clips if c.enabled] or chosen
     framing = resolve_framing(manifest, enabled_pool, match_dir, config, ffmpeg, mode=framing_mode)
@@ -1483,7 +1494,7 @@ def render_potm_reel(
     hf_dir = match_dir / "hyperframes"
     hq_cache_dir = match_dir / "hq_clips"
     squad_tname = "" if mi.is_derby else mi.gscc_team
-    sq_key = potm_cfg.squad_key(squad_tname) or "club"
+    sq_key = potm_cfg.squad_key(squad_tname) or ("neutral" if potm_cfg.neutral else "club")
     sp_fp = _sponsor_fingerprint(potm_cfg)
     backdrop_png = overlay_dir / f"clip_backdrop_{OVERLAY_SCHEMA_VERSION}_{sq_key}.png"
     if not backdrop_png.exists() or no_cache:
@@ -1494,7 +1505,23 @@ def render_potm_reel(
         raise FileNotFoundError(f"POTM player photo not found: {resolved_photo}")
     photo_sig = f"{resolved_photo}:{resolved_photo.stat().st_mtime_ns}" if resolved_photo else "no_photo"
 
-    series_lbl = _clean_series(mi).upper() or "GSCC MATCH"
+    role_norm = (role or "all").strip().lower()
+    eff_pill = (pill_text or ("BATTING HIGHLIGHTS" if role_norm == "batting" else ("BOWLING HIGHLIGHTS" if role_norm == "bowling" else "PLAYER OF THE MATCH"))).strip().upper()
+    # Derive player's actual team vs opponent from matched clips' innings so match_line is always accurate
+    player_team = mi.gscc_team
+    player_opp = mi.opponent_team
+    if chosen and mi.innings:
+        inn_match = next((i for i in mi.innings if i.innings_number == chosen[0].innings_number), None)
+        if inn_match is not None:
+            if role_norm == "bowling" or chosen[0].event_type == "wicket":
+                player_team = inn_match.bowling_team or player_team
+                player_opp = inn_match.batting_team or player_opp
+            else:
+                player_team = inn_match.batting_team or player_team
+                player_opp = inn_match.bowling_team or player_opp
+    match_line = f"{player_team}  •  vs {player_opp}" if (player_team and player_opp) else mi.title
+
+    series_lbl = _clean_series(mi).upper() or ("MATCH HIGHLIGHTS" if potm_cfg.neutral else "GSCC MATCH")
     kicker = f"{len(chosen)} HIGHLIGHT{'S' if len(chosen) != 1 else ''} UP NEXT  •  {series_lbl}"
     teaser_clip, teaser_vp = _pick_teaser_clip(chosen, part_map)
     teaser_start = _pick_peak_action_start(teaser_clip, teaser_vp, potm_intro_sec) if (teaser_clip and teaser_vp and Path(teaser_vp.local_path).exists()) else 0.0
@@ -1503,11 +1530,14 @@ def render_potm_reel(
         OVERLAY_SCHEMA_VERSION,
         "potm_hero",
         player_name,
+        eff_pill,
+        match_line,
         stat_cols,
         photo_sig,
         kicker,
         mi.title,
         sq_key,
+        potm_cfg.neutral,
         round(teaser_start, 2),
         hf_tag,
     )
@@ -1530,6 +1560,8 @@ def render_potm_reel(
                     stat_cols=stat_cols,
                     photo_path=resolved_photo,
                     kicker=kicker,
+                    pill_text=eff_pill,
+                    match_line=match_line,
                 ),
                 potm_intro_sec,
                 hf_dir,
@@ -1556,6 +1588,8 @@ def render_potm_reel(
                 stat_cols=stat_cols,
                 photo_path=resolved_photo,
                 kicker=kicker,
+                pill_text=eff_pill,
+                match_line=match_line,
             )
         potm_intro_mp4 = _render_still_segment(ffmpeg, potm_png, potm_intro_sec, cache_dir / f"potm_intro_{potm_key}.mp4", potm_cfg)
 
@@ -1570,7 +1604,7 @@ def render_potm_reel(
         src_quality_tag = f"hq{hq_entry[1]}" if hq_entry else f"local{vp.height}"
         tag_lbl = "WICKET" if clip.event_type == "wicket" else "SHOT"
         hdr_ov = (f"{player_name}  •  {summary_label}", mi.title or potm_cfg.name, f"{tag_lbl} {idx + 1} / {len(chosen)}")
-        ckey = _hash_dict(OVERLAY_SCHEMA_VERSION, "potm_clip", player_name, vp.local_path, src_quality_tag, idx, len(chosen), round(clip.start_sec, 2), round(clip.end_sec, 2), clip.badge, clip.headline, sq_key)
+        ckey = _hash_dict(OVERLAY_SCHEMA_VERSION, "potm_clip", player_name, vp.local_path, src_quality_tag, idx, len(chosen), round(clip.start_sec, 2), round(clip.end_sec, 2), clip.badge, clip.headline, sq_key, potm_cfg.neutral)
         top_png = overlay_dir / f"potm_{clip.clip_id:02d}_top_{ckey}.png"
         low_png = overlay_dir / f"potm_{clip.clip_id:02d}_low_{ckey}.png"
         if not top_png.exists() or no_cache:
@@ -1581,14 +1615,15 @@ def render_potm_reel(
         clip_mp4 = cache_dir / f"potm_clip_{clip.clip_id:02d}_{ckey}.mp4"
         hq_cached_mp4 = None
         if hq_url and not (clip_mp4.exists() and clip_mp4.stat().st_size > 20_000):
-            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, clip.start_sec, clip.duration_sec)
-            hq_cached_mp4 = _fetch_cached_hq_clip(ffmpeg, hq_url, clip.start_sec, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4")
+            remote_start = clip.start_sec + float(getattr(vp, "source_trim_offset_sec", 0.0) or 0.0)
+            raw_hq_key = _hq_clip_cache_key(vp, src_quality_tag, remote_start, clip.duration_sec)
+            hq_cached_mp4 = _fetch_cached_hq_clip(ffmpeg, hq_url, remote_start, clip.duration_sec, hq_cache_dir / f"hq_{raw_hq_key}.mp4")
 
         _render_single_clip(ffmpeg, vp, clip, top_png, low_png, clip_mp4, potm_cfg, framing=framing, layout=layout, hq_video_url=hq_url, hq_cached_mp4=hq_cached_mp4, backdrop_png=backdrop_png)
         segment_paths.append(clip_mp4)
         timeline_cursor += clip.duration_sec
 
-    outro_key = _hash_dict(OVERLAY_SCHEMA_VERSION, "potm_outro", mi.title, mi.result_text, sq_key, sp_fp, potm_cfg.outro_sec, hf_tag)
+    outro_key = _hash_dict(OVERLAY_SCHEMA_VERSION, "potm_outro", mi.title, mi.result_text, sq_key, sp_fp, potm_cfg.outro_sec, potm_cfg.neutral, hf_tag)
     outro_mp4: Path | None = None
     if hf_env:
         try:
@@ -1628,6 +1663,8 @@ def render_potm_reel(
             stat_cols=stat_cols,
             photo_path=resolved_photo,
             kicker=kicker,
+            pill_text=eff_pill,
+            match_line=match_line,
         )
 
     return final_out, cover_path, player_name, summary_label

@@ -18,6 +18,8 @@ class VideoPart:
     height: int = 720
     fps: float = 30.0
     start_offset_sec: float = 0.0
+    end_offset_sec: float | None = None
+    source_trim_offset_sec: float = 0.0
 
 
 @dataclass

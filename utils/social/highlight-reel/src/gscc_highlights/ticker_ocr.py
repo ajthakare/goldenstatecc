@@ -25,9 +25,11 @@ from gscc_highlights.video_io import get_ffmpeg_paths
 _TEAM_VS_RE = re.compile(r"\b([A-Z]{2,4})\s*[vV][sSa-z.,]*")
 _TEAM_LEADING_RE = re.compile(r"^\W*([A-Z]{2,4})\b")
 _SCORE_RAW_RE = re.compile(r"(?<!\.)\b([0-9lI|Oo]{1,3})\s*/\s*([0-9lI|Oo]{1,2})\b(?!\.)")
+_SCORE_DASH_RE = re.compile(r"(?<!\.)\b([0-9lI|Oo]{1,3})\s*[-–]\s*([0-9lI|Oo]{1,2})\b(?!\.)")
 _SCORE_NOSLASH_RE = re.compile(r"^\W*([0-9lI|Oo]{3,6})\W*$")
 _CRR_RE = re.compile(r"\bC?RR\s*[:\-]?\s*([0-9lI|Oo]+(?:\.[0-9lI|Oo]*)?)", re.IGNORECASE)
 _OVERS_LABELED_RE = re.compile(r"OVERS?\s*[:\-]?\s*([0-9lI|Oo]{1,2}(?:\.[0-6lI|Oo])?)", re.IGNORECASE)
+_OVERS_PAREN_RE = re.compile(r"\(\s*([0-9lI|Oo]{1,2}(?:\.[0-6lI|Oo])?)\s*\)")
 _OVERS_BARE_RE = re.compile(r"\b([0-9lI|Oo]{1,2}\.[0-6lI|Oo])\b")
 _VISION_WARNED = False
 
@@ -226,14 +228,18 @@ def parse_center_box_text(
 
     # 2. Overs & CRR/RR (used both for timeline and to verify slash-as-'1' scores!)
     overs_str = ""
+    no_crr = re.sub(r"\bC?RR\s*[:\-]?\s*[0-9lI|Oo]+(?:\.[0-9lI|Oo]*)?", "", joined, flags=re.IGNORECASE)
     m_ov = _OVERS_LABELED_RE.search(joined)
     if m_ov:
         overs_str = _digits_fix(m_ov.group(1))
     else:
-        no_crr = re.sub(r"\bC?RR\s*[:\-]?\s*[0-9lI|Oo]+(?:\.[0-9lI|Oo]*)?", "", joined, flags=re.IGNORECASE)
-        m_bare = _OVERS_BARE_RE.search(no_crr)
-        if m_bare:
-            overs_str = _digits_fix(m_bare.group(1))
+        m_paren = _OVERS_PAREN_RE.search(no_crr)
+        if m_paren:
+            overs_str = _digits_fix(m_paren.group(1))
+        else:
+            m_bare = _OVERS_BARE_RE.search(no_crr)
+            if m_bare:
+                overs_str = _digits_fix(m_bare.group(1))
 
     legal_balls = 0
     if overs_str:
@@ -261,7 +267,7 @@ def parse_center_box_text(
     #    First check explicit slash format ("139/4", "l/o", "O/o")
     runs = -1
     wkts = -1
-    for m_sc in _SCORE_RAW_RE.finditer(joined):
+    for m_sc in _SCORE_RAW_RE.finditer(no_crr):
         r_s = _digits_fix(m_sc.group(1))
         w_s = _digits_fix(m_sc.group(2))
         if r_s.isdigit() and w_s.isdigit():
@@ -269,6 +275,17 @@ def parse_center_box_text(
             if 0 <= r_val <= 450 and 0 <= w_val <= 10:
                 runs, wkts = r_val, w_val
                 break
+
+    #    Second: CricHeroes / broadcast dash format ("65-1 / (6.3)", "142-4")
+    if runs < 0:
+        for m_sc in _SCORE_DASH_RE.finditer(no_crr):
+            r_s = _digits_fix(m_sc.group(1))
+            w_s = _digits_fix(m_sc.group(2))
+            if r_s.isdigit() and w_s.isdigit():
+                r_val, w_val = int(r_s), int(w_s)
+                if 0 <= r_val <= 450 and 0 <= w_val <= 10:
+                    runs, wkts = r_val, w_val
+                    break
 
     #    Second: handle Apple Vision FAST reading CricClubs vertical '/' as '1'
     #    e.g. "510" -> 5/0, "3811" -> 38/1, "10314" -> 103/4, "13517" -> 135/7
@@ -326,12 +343,17 @@ def scan_video_ticker(
     boxes: TickerBoxes,
     config: ClubConfig,
     progress_cb=None,
+    *,
+    stop_after_innings_1: bool = False,
 ) -> list[TickerReading]:
     """Stream cropped center scorebox frames via ffmpeg, skip unchanged frames, OCR transitions."""
     ffmpeg, _ = get_ffmpeg_paths()
     cx, cy, cw, ch = boxes.center_box
     step_sec = max(1.0, float(config.coarse_sample_sec))
     start_sec = max(0.0, float(video_part.start_offset_sec))
+    end_sec = video_part.end_offset_sec
+    if end_sec is not None and end_sec <= start_sec:
+        end_sec = None
 
     # Even dimensions for clean rawvideo extraction
     cw = max(16, cw - (cw % 2))
@@ -346,6 +368,10 @@ def scan_video_ticker(
         "nokey",
         "-ss",
         f"{start_sec:.2f}",
+    ]
+    if end_sec is not None:
+        cmd.extend(["-t", f"{max(1.0, end_sec - start_sec):.2f}"])
+    cmd.extend([
         "-i",
         video_part.local_path,
         "-vf",
@@ -355,7 +381,7 @@ def scan_video_ticker(
         "-pix_fmt",
         "bgr24",
         "-",
-    ]
+    ])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     assert proc.stdout is not None
 
@@ -395,6 +421,9 @@ def scan_video_ticker(
 
     readings: list[TickerReading] = []
     done_samples = 0
+    max_runs_seen = 0
+    max_balls_seen = 0
+    inn2_reset_streak = 0
     for batch_idx, batch in enumerate(batches):
         crops = [item[1] for item in batch]
         ocr_lists = ocr_batch_apple_vision(crops, fast=False, upscale=2, cols=4, trim_margin=0.02)
@@ -402,10 +431,25 @@ def scan_video_ticker(
             rd = parse_center_box_text(lines, video_part.index, ts_val)
             if rd is not None:
                 readings.append(rd)
+                if stop_after_innings_1:
+                    if (
+                        max_runs_seen >= 25
+                        and max_balls_seen >= 24
+                        and rd.runs <= 15
+                        and rd.legal_balls <= 18
+                        and rd.wickets <= 2
+                    ):
+                        inn2_reset_streak += 1
+                    else:
+                        inn2_reset_streak = 0
+                        max_runs_seen = max(max_runs_seen, rd.runs)
+                        max_balls_seen = max(max_balls_seen, rd.legal_balls)
         done_samples += len(batch)
-        if progress_cb and (batch_idx % 4 == 3 or batch_idx == len(batches) - 1):
+        if progress_cb and (batch_idx % 4 == 3 or batch_idx == len(batches) - 1 or inn2_reset_streak >= 3):
             last_ts = batch[-1][0]
             progress_cb(last_ts, video_part.duration_sec, done_samples, len(readings))
+        if stop_after_innings_1 and inn2_reset_streak >= 3:
+            break
 
     return denoise_readings(readings)
 
