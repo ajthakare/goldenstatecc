@@ -1,15 +1,18 @@
 import type { Handler, HandlerEvent } from '@netlify/functions';
-import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import type { CoreRosterAssignment, Player, Season } from '../../src/types/player';
-import { buildQuickFillPresets } from '../../src/utils/notificationGroups';
+import { buildQuickFillPresets, buildRoleBasedGroups } from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
-import { loadNotificationGroups } from './_notification-groups';
+import {
+  loadLiveRosterContext,
+  loadNotificationGroups,
+  loadRoleTemplates,
+} from './_notification-groups';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 /**
- * List all admin notification groups and active-season quick-fill presets.
+ * List live role-based groups (derived from active season, core roster, and player roles)
+ * plus saved custom notification groups and quick-fill presets.
  * GET /.netlify/functions/notification-groups-list
  * Requires: admin or super_admin
  */
@@ -27,44 +30,23 @@ export const handler: Handler = async (event: HandlerEvent) => {
   }
 
   try {
-    const storeOpts = {
-      siteID: process.env.SITE_ID || '',
-      token: process.env.NETLIFY_AUTH_TOKEN || '',
-    };
-    const playersStore = getStore({ name: 'players', ...storeOpts });
-    const seasonsStore = getStore({ name: 'seasons', ...storeOpts });
-
-    const [groups, playersRaw, activeSeasonRaw, seasonsListRaw] = await Promise.all([
+    const [customGroups, roleTemplates, { players, activeSeason, coreRoster }] = await Promise.all([
       loadNotificationGroups(),
-      playersStore.get('players-all', { type: 'json' }).catch(() => null),
-      seasonsStore.get('active-season', { type: 'json' }).catch(() => null),
-      seasonsStore.get('seasons-list', { type: 'json' }).catch(() => null),
+      loadRoleTemplates(),
+      loadLiveRosterContext(),
     ]);
 
-    const players: Player[] = Array.isArray(playersRaw) ? (playersRaw as Player[]) : [];
-    const seasonsList: Season[] = Array.isArray(seasonsListRaw) ? (seasonsListRaw as Season[]) : [];
-    const activeSeason: Season | null =
-      (activeSeasonRaw as Season | null)?.id
-        ? (activeSeasonRaw as Season)
-        : seasonsList.find((s) => s.isActive) || null;
-
-    let coreRoster: CoreRosterAssignment[] = [];
-    if (activeSeason?.id) {
-      const rosterStore = getStore({ name: 'core-roster', ...storeOpts });
-      const rosterRaw = await rosterStore
-        .get(`core-roster-${activeSeason.id}`, { type: 'json' })
-        .catch(() => null);
-      if (Array.isArray(rosterRaw)) coreRoster = rosterRaw as CoreRosterAssignment[];
-    }
-
-    const sortedGroups = [...groups].sort((a, b) => a.name.localeCompare(b.name));
+    const roleGroups = buildRoleBasedGroups(players, activeSeason, coreRoster, roleTemplates);
+    const sortedCustomGroups = [...customGroups].sort((a, b) => a.name.localeCompare(b.name));
     const quickFills = buildQuickFillPresets(players, activeSeason, coreRoster);
 
     return {
       statusCode: 200,
       headers: JSON_HEADERS,
       body: JSON.stringify({
-        groups: sortedGroups,
+        groups: [...roleGroups, ...sortedCustomGroups],
+        roleGroups,
+        customGroups: sortedCustomGroups,
         quickFills,
         activeSeasonName: activeSeason?.name || null,
       }),

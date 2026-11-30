@@ -1,9 +1,14 @@
 import type { Context } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { addAuditLog } from '../../src/utils/auditLog';
-import { isSafeInternalUrl, resolveGroupRecipients } from '../../src/utils/notificationGroups';
+import {
+  buildRoleBasedGroups,
+  isEligiblePlayer,
+  isSafeInternalUrl,
+  resolveGroupRecipients,
+} from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
-import { loadNotificationGroups } from './_notification-groups';
+import { loadLiveRosterContext, loadNotificationGroups } from './_notification-groups';
 import { sendPushTo, type PushPayload } from './_push-utils';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -49,8 +54,9 @@ export default async (req: Request, _context: Context) => {
     }
 
     // Audience resolution:
-    // - groupIds: resolve one or more saved notification groups (never falls back to "everyone")
-    // - playerIds: ad-hoc chosen players (or merged with groupIds if both are supplied)
+    // - groupIds: resolve live role-based groups + saved custom groups at send time
+    //   (never falls back to "everyone", and filters to active/eligible players)
+    // - playerIds: ad-hoc chosen players (filtered to active/eligible players)
     // - neither: broadcast to everyone with notifications on
     let targetPlayerIds: string[] | null = null;
     let groupNames: string[] = [];
@@ -62,9 +68,20 @@ export default async (req: Request, _context: Context) => {
           headers: JSON_HEADERS,
         });
       }
-      const allGroups = await loadNotificationGroups();
+      const [customGroups, { players, activeSeason, coreRoster }] = await Promise.all([
+        loadNotificationGroups(),
+        loadLiveRosterContext(),
+      ]);
+      const roleGroups = buildRoleBasedGroups(players, activeSeason, coreRoster);
+      const eligibleIds =
+        players.length > 0 ? new Set(players.filter(isEligiblePlayer).map((p) => p.id)) : undefined;
       const extraPlayerIds = Array.isArray(body.playerIds) ? body.playerIds : [];
-      const resolved = resolveGroupRecipients(allGroups, body.groupIds, extraPlayerIds);
+      const resolved = resolveGroupRecipients(
+        [...roleGroups, ...customGroups],
+        body.groupIds,
+        extraPlayerIds,
+        eligibleIds
+      );
       if (resolved.missingGroupIds.length > 0 || resolved.matchedGroups.length === 0) {
         return new Response(
           JSON.stringify({ error: 'One or more selected notification groups no longer exist' }),
@@ -74,7 +91,18 @@ export default async (req: Request, _context: Context) => {
       targetPlayerIds = resolved.playerIds;
       groupNames = resolved.matchedGroups.map((g) => g.name);
     } else if (Array.isArray(body.playerIds)) {
-      targetPlayerIds = body.playerIds;
+      const { players } = await loadLiveRosterContext();
+      const eligibleIds =
+        players.length > 0 ? new Set(players.filter(isEligiblePlayer).map((p) => p.id)) : null;
+      const deduped: string[] = [
+        ...new Set<string>(
+          body.playerIds
+            .filter((id: unknown): id is string => typeof id === 'string')
+            .map((id: string) => id.trim())
+            .filter((id: string) => !!id && (!eligibleIds || eligibleIds.has(id)))
+        ),
+      ];
+      targetPlayerIds = deduped;
     }
 
     const { sent, total, expired } = await sendPushTo(targetPlayerIds, payload);

@@ -1,12 +1,24 @@
 /**
  * Notification Groups — Type Definitions
  *
- * Admins create reusable player groups (e.g. "Captains & VCs", "Umpires")
- * to target push notifications on /admin/notifications without picking
- * players one by one each time.
+ * Two kinds of recipient groups on /admin/notifications:
+ * 1. Role-based (`kind: 'role'`): computed live from the active season set-up
+ *    (`/admin/seasons`), core roster (`/admin/roster`), and player records
+ *    (`/admin/players`) on every page load and every `push-send`. Never stored
+ *    as built-in groups and never hard-coded.
+ * 2. Custom (`kind: 'custom'`): hand-picked fixed lists (e.g. Board, Volunteers)
+ *    stored in Netlify Blobs `notification-groups/groups-all`.
  *
- * Stored in Netlify Blobs store `notification-groups`, key `groups-all`.
+ * Optional default message templates for role-based groups are stored separately
+ * in `notification-groups/role-templates` keyed by deterministic role-group ID.
  */
+
+export type NotificationGroupRule =
+  | { type: 'captains_all' }
+  | { type: 'team_captains'; teamName: string }
+  | { type: 'team_squad'; teamName: string }
+  | { type: 'umpires' }
+  | { type: 'admins' };
 
 export interface NotificationGroupTemplate {
   title: string;
@@ -14,8 +26,9 @@ export interface NotificationGroupTemplate {
   url: string;
 }
 
-export interface NotificationGroup {
+export interface CustomNotificationGroup {
   id: string;
+  kind: 'custom';
   name: string;
   description?: string;
   playerIds: string[];
@@ -26,6 +39,21 @@ export interface NotificationGroup {
   updatedBy: string;
 }
 
+export interface RoleNotificationGroup {
+  id: string;
+  kind: 'role';
+  category: 'leadership' | 'team' | 'role';
+  rule: NotificationGroupRule;
+  name: string;
+  description: string;
+  playerIds: string[];
+  defaultMessage?: NotificationGroupTemplate;
+}
+
+export type NotificationGroup = CustomNotificationGroup | RoleNotificationGroup;
+
+export type RoleTemplateMap = Record<string, NotificationGroupTemplate>;
+
 export interface QuickFillPreset {
   id: string;
   label: string;
@@ -33,15 +61,17 @@ export interface QuickFillPreset {
   playerIds: string[];
 }
 
+export interface NotificationGroupTemplateInput {
+  title?: unknown;
+  body?: unknown;
+  url?: unknown;
+}
+
 export interface NotificationGroupInput {
   name?: unknown;
   description?: unknown;
   playerIds?: unknown;
-  defaultMessage?: {
-    title?: unknown;
-    body?: unknown;
-    url?: unknown;
-  } | null;
+  defaultMessage?: NotificationGroupTemplateInput | null;
 }
 
 export const NOTIFICATION_URL_OPTIONS = [

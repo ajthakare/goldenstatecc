@@ -1,15 +1,28 @@
 import type { Handler, HandlerEvent } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import type { NotificationGroup, NotificationGroupInput } from '../../src/types/notificationGroup';
+import type {
+  CustomNotificationGroup,
+  NotificationGroupInput,
+} from '../../src/types/notificationGroup';
 import { addAuditLog, buildFieldDiff } from '../../src/utils/auditLog';
-import { validateGroupInput } from '../../src/utils/notificationGroups';
+import {
+  buildRoleBasedGroups,
+  isRoleGroupId,
+  validateGroupInput,
+  validateTemplateInput,
+} from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
-import { updateNotificationGroups } from './_notification-groups';
+import {
+  loadLiveRosterContext,
+  updateNotificationGroups,
+  updateRoleTemplates,
+} from './_notification-groups';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 /**
- * Update an admin notification group.
+ * Update a custom notification group, OR save/clear the optional default message template
+ * for a live role-based group (`id` starting with `role:`).
  * PUT /.netlify/functions/notification-groups-update
  * Requires: admin or super_admin
  */
@@ -40,10 +53,68 @@ export const handler: Handler = async (event: HandlerEvent) => {
 
   try {
     const actor = session.username || session.email || session.userId;
+    const { players, activeSeason, coreRoster } = await loadLiveRosterContext();
+    const roleGroups = buildRoleBasedGroups(players, activeSeason, coreRoster);
+
+    // Role-based groups are never persisted in groups-all; only their optional message template is saved.
+    if (isRoleGroupId(groupId)) {
+      const liveGroup = roleGroups.find((g) => g.id === groupId);
+      if (!liveGroup) {
+        return {
+          statusCode: 404,
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ error: 'Role-based notification group not found' }),
+        };
+      }
+
+      const tplResult = validateTemplateInput(body?.defaultMessage);
+      if (tplResult.ok === false) {
+        return {
+          statusCode: 400,
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ error: tplResult.error }),
+        };
+      }
+
+      const nextTemplate = tplResult.data;
+      await updateRoleTemplates((current) => {
+        const next = { ...current };
+        if (nextTemplate) {
+          next[groupId] = nextTemplate;
+        } else {
+          delete next[groupId];
+        }
+        return next;
+      });
+
+      await addAuditLog(
+        actor,
+        'notification_group_template_update',
+        nextTemplate
+          ? `Saved default message template for "${liveGroup.name}"`
+          : `Cleared default message template for "${liveGroup.name}"`,
+        liveGroup.id,
+        { groupName: liveGroup.name, hasTemplate: !!nextTemplate }
+      );
+
+      return {
+        statusCode: 200,
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          success: true,
+          group: {
+            ...liveGroup,
+            ...(nextTemplate ? { defaultMessage: nextTemplate } : {}),
+          },
+        }),
+      };
+    }
+
+    // Custom group update
     let notFound = false;
     let validationError: string | null = null;
-    let beforeGroup: NotificationGroup | null = null;
-    let updatedGroup: NotificationGroup | null = null;
+    let beforeGroup: CustomNotificationGroup | null = null;
+    let updatedGroup: CustomNotificationGroup | null = null;
 
     await updateNotificationGroups((current) => {
       notFound = false;
@@ -57,15 +128,16 @@ export const handler: Handler = async (event: HandlerEvent) => {
         return null;
       }
 
-      const result = validateGroupInput(body, current, groupId);
-      if (!result.ok) {
+      const result = validateGroupInput(body, [...roleGroups, ...current], groupId);
+      if (result.ok === false) {
         validationError = result.error;
         return null;
       }
 
       beforeGroup = current[idx];
-      const nextGroup: NotificationGroup = {
+      const nextGroup: CustomNotificationGroup = {
         id: beforeGroup.id,
+        kind: 'custom',
         ...result.data,
         createdAt: beforeGroup.createdAt,
         createdBy: beforeGroup.createdBy,
@@ -108,7 +180,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
     await addAuditLog(
       actor,
       'notification_group_update',
-      `Updated notification group "${after.name}"${diff.summary ? ` (${diff.summary})` : ''}`,
+      `Updated custom notification group "${after.name}"${diff.summary ? ` (${diff.summary})` : ''}`,
       after.id,
       { changes: diff.changes, memberCount: after.playerIds.length }
     );

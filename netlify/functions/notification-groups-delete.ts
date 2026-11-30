@@ -1,14 +1,15 @@
 import type { Handler, HandlerEvent } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import type { NotificationGroup } from '../../src/types/notificationGroup';
+import type { CustomNotificationGroup } from '../../src/types/notificationGroup';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { isRoleGroupId } from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
 import { updateNotificationGroups } from './_notification-groups';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 /**
- * Delete an admin notification group.
+ * Delete a custom admin notification group.
  * DELETE /.netlify/functions/notification-groups-delete?id=<groupId>
  * Requires: admin or super_admin
  */
@@ -38,10 +39,19 @@ export const handler: Handler = async (event: HandlerEvent) => {
   if (!groupId) {
     return { statusCode: 400, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Group id is required' }) };
   }
+  if (isRoleGroupId(groupId)) {
+    return {
+      statusCode: 400,
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        error: 'Role-based groups update automatically from season rosters and cannot be deleted',
+      }),
+    };
+  }
 
   try {
     const actor = session.username || session.email || session.userId;
-    let deletedGroup: NotificationGroup | null = null;
+    let deletedGroup: CustomNotificationGroup | null = null;
 
     await updateNotificationGroups((current) => {
       deletedGroup = current.find((g) => g.id === groupId) || null;
@@ -53,11 +63,11 @@ export const handler: Handler = async (event: HandlerEvent) => {
       return { statusCode: 404, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Notification group not found' }) };
     }
 
-    const removed = deletedGroup as NotificationGroup;
+    const removed = deletedGroup as CustomNotificationGroup;
     await addAuditLog(
       actor,
       'notification_group_delete',
-      `Deleted notification group "${removed.name}" (${removed.playerIds.length} member${removed.playerIds.length !== 1 ? 's' : ''})`,
+      `Deleted custom notification group "${removed.name}" (${removed.playerIds.length} member${removed.playerIds.length !== 1 ? 's' : ''})`,
       removed.id,
       { name: removed.name, memberCount: removed.playerIds.length }
     );

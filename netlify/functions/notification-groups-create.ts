@@ -1,16 +1,19 @@
 import type { Handler, HandlerEvent } from '@netlify/functions';
 import crypto from 'node:crypto';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import type { NotificationGroup, NotificationGroupInput } from '../../src/types/notificationGroup';
+import type {
+  CustomNotificationGroup,
+  NotificationGroupInput,
+} from '../../src/types/notificationGroup';
 import { addAuditLog } from '../../src/utils/auditLog';
-import { validateGroupInput } from '../../src/utils/notificationGroups';
+import { buildRoleBasedGroups, validateGroupInput } from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
-import { updateNotificationGroups } from './_notification-groups';
+import { loadLiveRosterContext, updateNotificationGroups } from './_notification-groups';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 /**
- * Create an admin notification group.
+ * Create a custom admin notification group.
  * POST /.netlify/functions/notification-groups-create
  * Requires: admin or super_admin
  */
@@ -36,20 +39,24 @@ export const handler: Handler = async (event: HandlerEvent) => {
 
   try {
     const actor = session.username || session.email || session.userId;
+    const { players, activeSeason, coreRoster } = await loadLiveRosterContext();
+    const roleGroups = buildRoleBasedGroups(players, activeSeason, coreRoster);
+
     let validationError: string | null = null;
-    let created: NotificationGroup | null = null;
+    let created: CustomNotificationGroup | null = null;
 
     await updateNotificationGroups((current) => {
       validationError = null;
       created = null;
-      const result = validateGroupInput(body, current);
-      if (!result.ok) {
+      const result = validateGroupInput(body, [...roleGroups, ...current]);
+      if (result.ok === false) {
         validationError = result.error;
         return null;
       }
       const now = new Date().toISOString();
       created = {
         id: crypto.randomUUID(),
+        kind: 'custom',
         ...result.data,
         createdAt: now,
         createdBy: actor,
@@ -67,7 +74,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
     await addAuditLog(
       actor,
       'notification_group_create',
-      `Created notification group "${group.name}" (${group.playerIds.length} member${group.playerIds.length !== 1 ? 's' : ''})`,
+      `Created custom notification group "${group.name}" (${group.playerIds.length} member${group.playerIds.length !== 1 ? 's' : ''})`,
       group.id,
       { name: group.name, memberCount: group.playerIds.length }
     );

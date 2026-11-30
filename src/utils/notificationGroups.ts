@@ -1,19 +1,29 @@
 /**
- * Pure helpers for Admin Notification Groups: validation, recipient resolution,
- * subscriber reach counts, and one-click quick-fill presets.
+ * Pure helpers for Admin Notification Groups:
+ * - Validation (custom groups + message templates + internal URL checks)
+ * - Live role-based group generation & rule evaluation from active season,
+ *   core roster, and player records (nothing hard-coded)
+ * - Deduplicated recipient resolution with active/eligible player filtering
+ * - Subscriber reach counts and quick-fill presets
  */
 import type { CoreRosterAssignment, Player, Season } from '../types/player';
 import type {
   NotificationGroup,
   NotificationGroupInput,
+  NotificationGroupRule,
   NotificationGroupTemplate,
+  NotificationGroupTemplateInput,
   QuickFillPreset,
+  RoleNotificationGroup,
+  RoleTemplateMap,
 } from '../types/notificationGroup';
 
 export const MAX_GROUP_NAME_LENGTH = 60;
 export const MAX_GROUP_DESCRIPTION_LENGTH = 160;
 export const MAX_NOTIF_TITLE_LENGTH = 60;
 export const MAX_NOTIF_BODY_LENGTH = 140;
+
+export const ROLE_GROUP_ID_PREFIX = 'role:';
 
 export interface ValidatedGroupFields {
   name: string;
@@ -26,15 +36,99 @@ export type ValidationResult =
   | { ok: true; data: ValidatedGroupFields }
   | { ok: false; error: string };
 
-/** Internal relative path only (prevents javascript: or external protocol-relative redirects). */
+export type TemplateValidationResult =
+  | { ok: true; data: NotificationGroupTemplate | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Internal relative path only (prevents javascript:, protocol-relative //host,
+ * and backslash-relative /\host redirects which browsers treat like //host).
+ */
 export function isSafeInternalUrl(url: string): boolean {
-  return url.startsWith('/') && !url.startsWith('//') && !/\s/.test(url);
+  return (
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    !url.startsWith('/\\') &&
+    !url.includes('\\') &&
+    !/\s/.test(url)
+  );
 }
 
-/** Validate and normalize create/update payloads for a notification group. */
+/** Shared eligibility rule for UI counts, live role resolution, and server push-send. */
+export function isEligiblePlayer(player: Player): boolean {
+  if (player.accountDeletedAt) return false;
+  if (player.isActive === false) return false;
+  if (player.registrationStatus && player.registrationStatus !== 'approved') return false;
+  return true;
+}
+
+export function isRoleGroupId(id: string): boolean {
+  return id.startsWith(ROLE_GROUP_ID_PREFIX);
+}
+
+export function normalizeTeamKey(teamName: string): string {
+  return teamName.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+export function roleGroupIdForRule(rule: NotificationGroupRule): string {
+  switch (rule.type) {
+    case 'captains_all':
+      return `${ROLE_GROUP_ID_PREFIX}captains_all`;
+    case 'team_captains':
+      return `${ROLE_GROUP_ID_PREFIX}team_captains:${normalizeTeamKey(rule.teamName)}`;
+    case 'team_squad':
+      return `${ROLE_GROUP_ID_PREFIX}team_squad:${normalizeTeamKey(rule.teamName)}`;
+    case 'umpires':
+      return `${ROLE_GROUP_ID_PREFIX}umpires`;
+    case 'admins':
+      return `${ROLE_GROUP_ID_PREFIX}admins`;
+  }
+}
+
+/** Validate an optional notification message template (used by both custom and role groups). */
+export function validateTemplateInput(
+  rawTemplate: NotificationGroupTemplateInput | null | undefined
+): TemplateValidationResult {
+  if (!rawTemplate || typeof rawTemplate !== 'object') {
+    return { ok: true, data: undefined };
+  }
+
+  const title = typeof rawTemplate.title === 'string' ? rawTemplate.title.trim() : '';
+  const body = typeof rawTemplate.body === 'string' ? rawTemplate.body.trim() : '';
+  const url =
+    typeof rawTemplate.url === 'string' && rawTemplate.url.trim()
+      ? rawTemplate.url.trim()
+      : '/myfixtures';
+
+  if (!title && !body) {
+    return { ok: true, data: undefined };
+  }
+  if (!title || !body) {
+    return { ok: false, error: 'Default message needs both a title and a body' };
+  }
+  if (title.length > MAX_NOTIF_TITLE_LENGTH) {
+    return {
+      ok: false,
+      error: `Default message title must be ${MAX_NOTIF_TITLE_LENGTH} characters or fewer`,
+    };
+  }
+  if (body.length > MAX_NOTIF_BODY_LENGTH) {
+    return {
+      ok: false,
+      error: `Default message body must be ${MAX_NOTIF_BODY_LENGTH} characters or fewer`,
+    };
+  }
+  if (!isSafeInternalUrl(url)) {
+    return { ok: false, error: 'Default message URL must be an internal path starting with /' };
+  }
+
+  return { ok: true, data: { title, body, url } };
+}
+
+/** Validate and normalize create/update payloads for a custom notification group. */
 export function validateGroupInput(
   input: NotificationGroupInput,
-  existingGroups: NotificationGroup[] = [],
+  existingGroups: Array<Pick<NotificationGroup, 'id' | 'name'>> = [],
   excludeId?: string
 ): ValidationResult {
   const rawName = typeof input?.name === 'string' ? input.name.trim() : '';
@@ -84,38 +178,9 @@ export function validateGroupInput(
     return { ok: false, error: 'Select at least one player for the group' };
   }
 
-  let defaultMessage: NotificationGroupTemplate | undefined;
-  if (input?.defaultMessage && typeof input.defaultMessage === 'object') {
-    const title =
-      typeof input.defaultMessage.title === 'string' ? input.defaultMessage.title.trim() : '';
-    const body =
-      typeof input.defaultMessage.body === 'string' ? input.defaultMessage.body.trim() : '';
-    const url =
-      typeof input.defaultMessage.url === 'string' && input.defaultMessage.url.trim()
-        ? input.defaultMessage.url.trim()
-        : '/myfixtures';
-
-    if (title || body) {
-      if (!title || !body) {
-        return { ok: false, error: 'Default message needs both a title and a body' };
-      }
-      if (title.length > MAX_NOTIF_TITLE_LENGTH) {
-        return {
-          ok: false,
-          error: `Default message title must be ${MAX_NOTIF_TITLE_LENGTH} characters or fewer`,
-        };
-      }
-      if (body.length > MAX_NOTIF_BODY_LENGTH) {
-        return {
-          ok: false,
-          error: `Default message body must be ${MAX_NOTIF_BODY_LENGTH} characters or fewer`,
-        };
-      }
-      if (!isSafeInternalUrl(url)) {
-        return { ok: false, error: 'Default message URL must be an internal path starting with /' };
-      }
-      defaultMessage = { title, body, url };
-    }
+  const tplResult = validateTemplateInput(input?.defaultMessage);
+  if (tplResult.ok === false) {
+    return { ok: false, error: tplResult.error };
   }
 
   return {
@@ -124,16 +189,195 @@ export function validateGroupInput(
       name: rawName,
       ...(description ? { description } : {}),
       playerIds,
-      ...(defaultMessage ? { defaultMessage } : {}),
+      ...(tplResult.data ? { defaultMessage: tplResult.data } : {}),
     },
   };
 }
 
-/** Resolve deduplicated recipient playerIds from selected group IDs + optional ad-hoc player IDs. */
+/**
+ * Resolve Captain & Vice-Captain player IDs for one team.
+ * Primary source: active-season core roster `isCaptain` / `isViceCaptain` flags.
+ * Fallback ONLY if a role isn't flagged in the core roster: full-name match from season team setup.
+ */
+function resolveTeamLeadershipIds(
+  team: { teamName: string; captain?: string; viceCaptain?: string },
+  coreRoster: CoreRosterAssignment[],
+  eligibleIds: Set<string>,
+  idByFullName: Map<string, string>
+): string[] {
+  const teamKey = normalizeTeamKey(team.teamName);
+  const teamEntries = coreRoster.filter(
+    (r) => eligibleIds.has(r.playerId) && normalizeTeamKey(r.teamName) === teamKey
+  );
+
+  const captainIds = teamEntries.filter((r) => r.isCaptain).map((r) => r.playerId);
+  const vcIds = teamEntries.filter((r) => r.isViceCaptain).map((r) => r.playerId);
+  const result = new Set<string>([...captainIds, ...vcIds]);
+
+  if (captainIds.length === 0 && team.captain) {
+    const matched = idByFullName.get(team.captain.trim().toLowerCase());
+    if (matched) result.add(matched);
+  }
+  if (vcIds.length === 0 && team.viceCaptain) {
+    const matched = idByFullName.get(team.viceCaptain.trim().toLowerCase());
+    if (matched) result.add(matched);
+  }
+
+  return [...result];
+}
+
+/** Evaluate a single role-based group rule live against current players, active season, and core roster. */
+export function resolveRulePlayerIds(
+  rule: NotificationGroupRule,
+  players: Player[],
+  activeSeason: Season | null,
+  coreRoster: CoreRosterAssignment[]
+): string[] {
+  const eligible = players.filter(isEligiblePlayer);
+  const eligibleIds = new Set(eligible.map((p) => p.id));
+  const idByFullName = new Map(
+    eligible.map((p) => [`${p.firstName} ${p.lastName}`.trim().toLowerCase(), p.id])
+  );
+
+  switch (rule.type) {
+    case 'captains_all': {
+      const ids = new Set<string>();
+      for (const entry of coreRoster) {
+        if ((entry.isCaptain || entry.isViceCaptain) && eligibleIds.has(entry.playerId)) {
+          ids.add(entry.playerId);
+        }
+      }
+      for (const team of activeSeason?.teams ?? []) {
+        for (const id of resolveTeamLeadershipIds(team, coreRoster, eligibleIds, idByFullName)) {
+          ids.add(id);
+        }
+      }
+      return [...ids];
+    }
+    case 'team_captains': {
+      const targetKey = normalizeTeamKey(rule.teamName);
+      const seasonTeam = activeSeason?.teams?.find((t) => normalizeTeamKey(t.teamName) === targetKey);
+      return resolveTeamLeadershipIds(
+        seasonTeam || { teamName: rule.teamName },
+        coreRoster,
+        eligibleIds,
+        idByFullName
+      );
+    }
+    case 'team_squad': {
+      const targetKey = normalizeTeamKey(rule.teamName);
+      return [
+        ...new Set(
+          coreRoster
+            .filter(
+              (r) =>
+                r.isCore &&
+                eligibleIds.has(r.playerId) &&
+                normalizeTeamKey(r.teamName) === targetKey
+            )
+            .map((r) => r.playerId)
+        ),
+      ];
+    }
+    case 'umpires':
+      return eligible.filter((p) => !!p.umpireStatus).map((p) => p.id);
+    case 'admins':
+      return eligible
+        .filter((p) => p.role_auth === 'admin' || p.role_auth === 'super_admin')
+        .map((p) => p.id);
+  }
+}
+
+/**
+ * Derive all live role-based groups directly from the active season setup,
+ * core roster, and player records — nothing stored as built-in groups and
+ * nothing hard-coded.
+ */
+export function buildRoleBasedGroups(
+  players: Player[],
+  activeSeason: Season | null,
+  coreRoster: CoreRosterAssignment[],
+  roleTemplates: RoleTemplateMap = {}
+): RoleNotificationGroup[] {
+  const seasonLabel = activeSeason?.name ? `${activeSeason.name} active season` : 'active season';
+  const groups: RoleNotificationGroup[] = [];
+
+  const pushRoleGroup = (
+    rule: NotificationGroupRule,
+    category: RoleNotificationGroup['category'],
+    name: string,
+    description: string
+  ) => {
+    const id = roleGroupIdForRule(rule);
+    const defaultMessage = roleTemplates[id];
+    groups.push({
+      id,
+      kind: 'role',
+      category,
+      rule,
+      name,
+      description,
+      playerIds: resolveRulePlayerIds(rule, players, activeSeason, coreRoster),
+      ...(defaultMessage ? { defaultMessage } : {}),
+    });
+  };
+
+  // 1. All teams Captains & VCs
+  pushRoleGroup(
+    { type: 'captains_all' },
+    'leadership',
+    'Captains & VCs (All Teams)',
+    `All team captains and vice-captains in the ${seasonLabel}`
+  );
+
+  // 2. Per-team Captain & VC groups for every team in the active season
+  const teams = activeSeason?.teams ?? [];
+  for (const team of teams) {
+    pushRoleGroup(
+      { type: 'team_captains', teamName: team.teamName },
+      'leadership',
+      `${team.teamName} — Captain & VC`,
+      `Captain and vice-captain of ${team.teamName} (${seasonLabel})`
+    );
+  }
+
+  // 3. Per-team Squad groups for every team in the active season (core roster isCore)
+  for (const team of teams) {
+    pushRoleGroup(
+      { type: 'team_squad', teamName: team.teamName },
+      'team',
+      `${team.teamName} Squad`,
+      `Core roster players for ${team.teamName} (${seasonLabel})`
+    );
+  }
+
+  // 4. Club Umpires & 5. Admins
+  pushRoleGroup(
+    { type: 'umpires' },
+    'role',
+    'Club Umpires',
+    'Active players with certified, pre-panel, or panel umpire status'
+  );
+  pushRoleGroup(
+    { type: 'admins' },
+    'role',
+    'Admins',
+    'Club admins and super admins'
+  );
+
+  return groups;
+}
+
+/**
+ * Resolve deduplicated recipient playerIds from selected group IDs + optional ad-hoc player IDs.
+ * When `eligiblePlayerIds` is provided (server-side push-send), excludes inactive, deleted,
+ * or unapproved players so delivery matches the UI reach counts.
+ */
 export function resolveGroupRecipients(
   groups: NotificationGroup[],
   selectedGroupIds: string[],
-  extraPlayerIds: string[] = []
+  extraPlayerIds: string[] = [],
+  eligiblePlayerIds?: Set<string>
 ): {
   playerIds: string[];
   matchedGroups: NotificationGroup[];
@@ -143,6 +387,12 @@ export function resolveGroupRecipients(
   const matchedGroups: NotificationGroup[] = [];
   const missingGroupIds: string[] = [];
   const recipientSet = new Set<string>();
+
+  const addIfEligible = (pid: string) => {
+    if (!eligiblePlayerIds || eligiblePlayerIds.has(pid)) {
+      recipientSet.add(pid);
+    }
+  };
 
   for (const rawId of selectedGroupIds) {
     const id = typeof rawId === 'string' ? rawId.trim() : '';
@@ -156,13 +406,13 @@ export function resolveGroupRecipients(
       matchedGroups.push(group);
     }
     for (const pid of group.playerIds) {
-      recipientSet.add(pid);
+      addIfEligible(pid);
     }
   }
 
   for (const rawPid of extraPlayerIds) {
     const pid = typeof rawPid === 'string' ? rawPid.trim() : '';
-    if (pid) recipientSet.add(pid);
+    if (pid) addIfEligible(pid);
   }
 
   return {
@@ -189,104 +439,21 @@ export function countGroupReach(
   };
 }
 
-function isSelectablePlayer(player: Player): boolean {
-  if (player.accountDeletedAt) return false;
-  if (player.isActive === false) return false;
-  if (player.registrationStatus && player.registrationStatus !== 'approved') return false;
-  return true;
-}
-
 /**
- * Build one-click quick-fill presets for the group editor using the active
- * season's leadership (Captains & VCs), team rosters, club umpires, and admins.
+ * Build one-click quick-fill presets for the custom-group editor using the exact same
+ * live role-based group resolution (excluding empty sets).
  */
 export function buildQuickFillPresets(
   players: Player[],
   activeSeason: Season | null,
   coreRoster: CoreRosterAssignment[]
 ): QuickFillPreset[] {
-  const eligible = players.filter(isSelectablePlayer);
-  const eligibleIds = new Set(eligible.map((p) => p.id));
-  const idByFullName = new Map(
-    eligible.map((p) => [`${p.firstName} ${p.lastName}`.trim().toLowerCase(), p.id])
-  );
-
-  const presets: QuickFillPreset[] = [];
-
-  // 1. Active Season Captains & Vice-Captains
-  const leaderIds = new Set<string>();
-  for (const entry of coreRoster) {
-    if ((entry.isCaptain || entry.isViceCaptain) && eligibleIds.has(entry.playerId)) {
-      leaderIds.add(entry.playerId);
-    }
-  }
-  if (activeSeason?.teams) {
-    for (const team of activeSeason.teams) {
-      for (const name of [team.captain, team.viceCaptain]) {
-        if (!name) continue;
-        const matched = idByFullName.get(name.trim().toLowerCase());
-        if (matched) leaderIds.add(matched);
-      }
-    }
-  }
-  if (leaderIds.size > 0) {
-    presets.push({
-      id: 'captains-vcs',
-      label: 'Captains & VCs',
-      category: 'leadership',
-      playerIds: [...leaderIds],
-    });
-  }
-
-  // 2. Active Season Team Rosters
-  const teamNames = activeSeason?.teams?.map((t) => t.teamName) ?? [];
-  for (const teamName of teamNames) {
-    const normalizedTeam = teamName.trim().toLowerCase().replace(/\s+/g, '');
-    const teamIds = [
-      ...new Set(
-        coreRoster
-          .filter(
-            (r) =>
-              r.isCore &&
-              eligibleIds.has(r.playerId) &&
-              r.teamName.trim().toLowerCase().replace(/\s+/g, '') === normalizedTeam
-          )
-          .map((r) => r.playerId)
-      ),
-    ];
-    if (teamIds.length > 0) {
-      presets.push({
-        id: `team-${normalizedTeam}`,
-        label: teamName,
-        category: 'team',
-        playerIds: teamIds,
-      });
-    }
-  }
-
-  // 3. Club Umpires (certified / pre-panel / panel)
-  const umpireIds = eligible.filter((p) => !!p.umpireStatus).map((p) => p.id);
-  if (umpireIds.length > 0) {
-    presets.push({
-      id: 'club-umpires',
-      label: 'Club Umpires',
-      category: 'role',
-      playerIds: umpireIds,
-    });
-  }
-
-  // 4. Admins (admin + super_admin)
-  const adminIds = eligible
-    .filter((p) => p.role_auth === 'admin' || p.role_auth === 'super_admin')
-    .map((p) => p.id);
-  if (adminIds.length > 0) {
-    presets.push({
-      id: 'admins',
-      label: 'Admins',
-      category: 'role',
-      playerIds: adminIds,
-    });
-  }
-
-  return presets;
+  return buildRoleBasedGroups(players, activeSeason, coreRoster)
+    .filter((g) => g.playerIds.length > 0)
+    .map((g) => ({
+      id: g.id,
+      label: g.name,
+      category: g.category,
+      playerIds: g.playerIds,
+    }));
 }

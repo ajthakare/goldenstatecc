@@ -1,10 +1,13 @@
 /**
- * Unit Tests: Admin Notification Groups (pure helpers, CRUD endpoints, and push-send group targeting).
+ * Unit Tests: Admin Notification Groups
+ * - Pure helpers (validation, URL safety, live role-based groups, core-roster C/VC priority, reach counts)
+ * - CRUD endpoints (custom groups in `groups-all`, live role groups + `role-templates`)
+ * - `push-send` live role-group resolution at send time + active/eligible player filtering
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Handler, HandlerResponse } from '@netlify/functions';
 import type { CoreRosterAssignment, Player, Season } from '../../src/types/player';
-import type { NotificationGroup } from '../../src/types/notificationGroup';
+import type { CustomNotificationGroup, NotificationGroup } from '../../src/types/notificationGroup';
 
 // ---- Fake Blobs store with ETags for compare-and-swap ----
 const blobs = new Map<string, { value: string; version: number }>();
@@ -76,7 +79,9 @@ vi.stubGlobal(
 
 import {
   buildQuickFillPresets,
+  buildRoleBasedGroups,
   countGroupReach,
+  isEligiblePlayer,
   isSafeInternalUrl,
   resolveGroupRecipients,
   validateGroupInput,
@@ -106,6 +111,8 @@ const PLAYERS: Player[] = [
   makePlayer({ id: 'p-admin', firstName: 'Alex', lastName: 'Admin', email: 'admin@test.local', role_auth: 'admin' }),
   makePlayer({ id: 'p-vc', firstName: 'Vikram', lastName: 'VC', email: 'vc@test.local', role_auth: 'member', umpireStatus: 'certified' }),
   makePlayer({ id: 'p-member', firstName: 'Maya', lastName: 'Member', email: 'maya@test.local', role_auth: 'member' }),
+  makePlayer({ id: 'p-inactive', firstName: 'Ian', lastName: 'Inactive', email: 'ian@test.local', isActive: false }),
+  makePlayer({ id: 'p-deleted', firstName: 'Del', lastName: 'Deleted', email: 'del@test.local', accountDeletedAt: '2026-05-01T00:00:00.000Z' }),
   makePlayer({ id: 'p-suspended', firstName: 'Sue', lastName: 'Suspended', email: 'sue@test.local', registrationStatus: 'suspended' }),
   makePlayer({ id: 'p-pending', firstName: 'Pat', lastName: 'Pending', email: 'pat@test.local', registrationStatus: 'pending', isActive: false }),
 ];
@@ -166,26 +173,26 @@ beforeEach(() => {
 });
 
 describe('notificationGroups pure helpers', () => {
-  it('validates group inputs, deduplicates playerIds, and enforces unique names case-insensitively', () => {
+  it('validates custom group inputs, rejects protocol-relative & backslash URLs, and enforces unique names', () => {
     const ok = validateGroupInput({
-      name: '  Captains & VCs  ',
-      description: '  Sunday scorecard reminders  ',
+      name: '  Club Board  ',
+      description: '  Board & officers  ',
       playerIds: ['p-admin', 'p-vc', 'p-admin', ''],
       defaultMessage: {
-        title: 'Upload Match Summary',
-        body: 'Please submit scorecard tonight.',
+        title: 'Board Sync',
+        body: 'Agenda posted for tonight.',
         url: '/admin/fixtures',
       },
     });
     expect(ok).toEqual({
       ok: true,
       data: {
-        name: 'Captains & VCs',
-        description: 'Sunday scorecard reminders',
+        name: 'Club Board',
+        description: 'Board & officers',
         playerIds: ['p-admin', 'p-vc'],
         defaultMessage: {
-          title: 'Upload Match Summary',
-          body: 'Please submit scorecard tonight.',
+          title: 'Board Sync',
+          body: 'Agenda posted for tonight.',
           url: '/admin/fixtures',
         },
       },
@@ -194,7 +201,8 @@ describe('notificationGroups pure helpers', () => {
     const existing: NotificationGroup[] = [
       {
         id: 'g1',
-        name: 'Captains & VCs',
+        kind: 'custom',
+        name: 'Club Board',
         playerIds: ['p-admin'],
         createdAt: '',
         createdBy: '',
@@ -202,128 +210,178 @@ describe('notificationGroups pure helpers', () => {
         updatedBy: '',
       },
     ];
-    expect(validateGroupInput({ name: 'captains & vcs', playerIds: ['p-vc'] }, existing).ok).toBe(false);
-    // Same name allowed when updating the same group ID
-    expect(validateGroupInput({ name: 'captains & vcs', playerIds: ['p-vc'] }, existing, 'g1').ok).toBe(true);
-    // Missing members rejected
+    expect(validateGroupInput({ name: 'club board', playerIds: ['p-vc'] }, existing).ok).toBe(false);
+    expect(validateGroupInput({ name: 'club board', playerIds: ['p-vc'] }, existing, 'g1').ok).toBe(true);
     expect(validateGroupInput({ name: 'Empty', playerIds: [] }).ok).toBe(false);
-    // Partial template rejected
     expect(
       validateGroupInput({ name: 'Half Template', playerIds: ['p-admin'], defaultMessage: { title: 'Only title', body: '' } }).ok
     ).toBe(false);
-    // Unsafe URL rejected
+
+    // URL safety checks including /\evil.com
     expect(isSafeInternalUrl('/admin/fixtures')).toBe(true);
     expect(isSafeInternalUrl('https://evil.example')).toBe(false);
     expect(isSafeInternalUrl('//evil.example')).toBe(false);
+    expect(isSafeInternalUrl('/\\evil.com')).toBe(false);
+    expect(isSafeInternalUrl('/admin\\evil')).toBe(false);
+    expect(isSafeInternalUrl('/admin fixtures')).toBe(false);
     expect(
       validateGroupInput({
         name: 'Bad URL',
         playerIds: ['p-admin'],
-        defaultMessage: { title: 'Hi', body: 'There', url: 'https://evil.example' },
+        defaultMessage: { title: 'Hi', body: 'There', url: '/\\evil.com' },
       }).ok
     ).toBe(false);
   });
 
-  it('resolves and deduplicates recipients across overlapping groups and reports missing group IDs', () => {
-    const groups: NotificationGroup[] = [
-      { id: 'g1', name: 'Captains', playerIds: ['p-admin', 'p-super'], createdAt: '', createdBy: '', updatedAt: '', updatedBy: '' },
-      { id: 'g2', name: 'Tigers', playerIds: ['p-admin', 'p-vc', 'p-member'], createdAt: '', createdBy: '', updatedAt: '', updatedBy: '' },
+  it('derives live role-based groups including per-team Captain & VC groups, using core roster flags as primary source', () => {
+    const roleGroups = buildRoleBasedGroups(PLAYERS, ACTIVE_SEASON, CORE_ROSTER);
+    const byId = Object.fromEntries(roleGroups.map((g) => [g.id, g]));
+
+    expect(byId['role:captains_all'].playerIds.sort()).toEqual(['p-admin', 'p-super', 'p-vc']);
+    expect(byId['role:team_captains:tigers'].playerIds.sort()).toEqual(['p-admin', 'p-vc']);
+    expect(byId['role:team_captains:bulls'].playerIds).toEqual(['p-super']);
+    expect(byId['role:team_squad:tigers'].playerIds.sort()).toEqual(['p-admin', 'p-member', 'p-vc']);
+    expect(byId['role:team_squad:bulls'].playerIds).toEqual(['p-super']);
+    expect(byId['role:umpires'].playerIds.sort()).toEqual(['p-super', 'p-vc']);
+    expect(byId['role:admins'].playerIds.sort()).toEqual(['p-admin', 'p-super']);
+
+    // Mid-season swap: Maya is flagged captain of Tigers in core roster while season setup still lists Alex Admin.
+    // Core roster flag wins; stale season name is NOT merged in.
+    const swappedRoster: CoreRosterAssignment[] = [
+      { id: 'r1', playerId: 'p-member', playerName: 'Maya Member', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
+      // No VC flagged on Tigers -> falls back to season team setup name ('Vikram VC')
+      { id: 'r4', playerId: 'p-super', playerName: 'Sam Super', teamName: 'Bulls', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
     ];
-    const res = resolveGroupRecipients(groups, ['g1', 'g2', 'g-missing']);
-    expect(res.playerIds).toEqual(['p-admin', 'p-super', 'p-vc', 'p-member']);
-    expect(res.matchedGroups.map((g) => g.id)).toEqual(['g1', 'g2']);
-    expect(res.missingGroupIds).toEqual(['g-missing']);
+    const swappedGroups = buildRoleBasedGroups(PLAYERS, ACTIVE_SEASON, swappedRoster);
+    const swappedById = Object.fromEntries(swappedGroups.map((g) => [g.id, g]));
+    expect(swappedById['role:team_captains:tigers'].playerIds.sort()).toEqual(['p-member', 'p-vc']);
+    expect(swappedById['role:captains_all'].playerIds.sort()).toEqual(['p-member', 'p-super', 'p-vc']);
   });
 
-  it('computes group reach counts and active-season quick-fill presets', () => {
+  it('resolves, deduplicates, and filters recipients by eligible active players', () => {
+    const groups: NotificationGroup[] = [
+      { id: 'g1', kind: 'custom', name: 'Board', playerIds: ['p-admin', 'p-super', 'p-inactive', 'p-deleted'], createdAt: '', createdBy: '', updatedAt: '', updatedBy: '' },
+      { id: 'g2', kind: 'custom', name: 'Volunteers', playerIds: ['p-admin', 'p-vc', 'p-suspended'], createdAt: '', createdBy: '', updatedAt: '', updatedBy: '' },
+    ];
+    const eligible = new Set(PLAYERS.filter(isEligiblePlayer).map((p) => p.id));
+    const res = resolveGroupRecipients(groups, ['g1', 'g2', 'g-missing'], [], eligible);
+    expect(res.playerIds).toEqual(['p-admin', 'p-super', 'p-vc']);
+    expect(res.matchedGroups.map((g) => g.id)).toEqual(['g1', 'g2']);
+    expect(res.missingGroupIds).toEqual(['g-missing']);
+
     const reach = countGroupReach(
       { playerIds: ['p-admin', 'p-vc', 'p-member', 'p-deleted'] },
       new Set(['p-admin', 'p-vc']),
-      new Set(['p-admin', 'p-vc', 'p-member'])
+      eligible
     );
     expect(reach).toEqual({ totalMembers: 3, subscribedMembers: 2, unsubscribedMembers: 1 });
 
     const presets = buildQuickFillPresets(PLAYERS, ACTIVE_SEASON, CORE_ROSTER);
-    const byId = Object.fromEntries(presets.map((p) => [p.id, p]));
-    expect(byId['captains-vcs'].playerIds.sort()).toEqual(['p-admin', 'p-super', 'p-vc']);
-    expect(byId['team-tigers'].playerIds.sort()).toEqual(['p-admin', 'p-member', 'p-vc']);
-    expect(byId['team-bulls'].playerIds).toEqual(['p-super']);
-    expect(byId['club-umpires'].playerIds.sort()).toEqual(['p-super', 'p-vc']);
-    expect(byId['admins'].playerIds.sort()).toEqual(['p-admin', 'p-super']);
+    expect(presets.some((p) => p.id === 'role:team_captains:tigers')).toBe(true);
   });
 });
 
-describe('notification-groups CRUD functions', () => {
-  it('allows admin and super_admin to create, list with quickFills, update, and delete groups with audit logs', async () => {
+describe('notification-groups CRUD and role templates', () => {
+  it('lists live role-based groups without storing them in Blobs, supports custom CRUD and role message templates', async () => {
     const adminCookie = cookieFor('p-admin', 'admin');
     const superCookie = cookieFor('p-super', 'super_admin');
 
-    // Create as regular admin
-    const createdRes = await invokeV1(createGroup, 'POST', adminCookie, {
-      name: 'Captains & VCs',
-      description: 'Sunday scorecard reminders',
-      playerIds: ['p-admin', 'p-vc', 'p-super'],
+    // Before saving anything, list returns live role-based groups and 0 custom groups
+    const initialList = await invokeV1(listGroups, 'GET', adminCookie);
+    expect(initialList.statusCode).toBe(200);
+    const initialBody = JSON.parse(initialList.body!);
+    expect(initialBody.customGroups).toEqual([]);
+    expect(initialBody.roleGroups.map((g: any) => g.id)).toEqual([
+      'role:captains_all',
+      'role:team_captains:tigers',
+      'role:team_captains:bulls',
+      'role:team_squad:tigers',
+      'role:team_squad:bulls',
+      'role:umpires',
+      'role:admins',
+    ]);
+    expect(read('notification-groups', 'groups-all')).toBeNull();
+
+    // Save a default message template on a role-based group (stored only in role-templates, NOT groups-all)
+    const saveTplRes = await invokeV1(updateGroup, 'PUT', adminCookie, {
+      id: 'role:captains_all',
       defaultMessage: {
         title: 'Upload Match Summary',
-        body: 'Please submit scorecard & summary tonight.',
+        body: 'Captains & VCs: please complete scorecards tonight.',
         url: '/admin/fixtures',
       },
     });
-    expect(createdRes.statusCode).toBe(201);
-    const created = JSON.parse(createdRes.body!).group as NotificationGroup;
-    expect(created.name).toBe('Captains & VCs');
-    expect(created.playerIds).toEqual(['p-admin', 'p-vc', 'p-super']);
+    expect(saveTplRes.statusCode).toBe(200);
+    expect(read('notification-groups', 'groups-all')).toBeNull();
+    expect(read('notification-groups', 'role-templates')['role:captains_all'].title).toBe('Upload Match Summary');
 
-    // Duplicate name rejected
-    const dupRes = await invokeV1(createGroup, 'POST', superCookie, {
-      name: 'captains & vcs',
-      playerIds: ['p-member'],
+    // Cannot delete a role-based group
+    const delRoleRes = await invokeV1(deleteGroup, 'DELETE', adminCookie, undefined, { id: 'role:captains_all' });
+    expect(delRoleRes.statusCode).toBe(400);
+
+    // Create a custom group as regular admin
+    const createdRes = await invokeV1(createGroup, 'POST', adminCookie, {
+      name: 'Club Board',
+      description: 'Board & committee members',
+      playerIds: ['p-admin', 'p-super'],
+      defaultMessage: {
+        title: 'Board Sync',
+        body: 'Quick check-in at 8 PM.',
+        url: '/feed',
+      },
     });
-    expect(dupRes.statusCode).toBe(400);
+    expect(createdRes.statusCode).toBe(201);
+    const created = JSON.parse(createdRes.body!).group as CustomNotificationGroup;
+    expect(created.kind).toBe('custom');
+    expect(created.name).toBe('Club Board');
 
-    // List returns groups and active-season quickFills
+    // Cannot shadow a live role group name or duplicate an existing custom group
+    expect((await invokeV1(createGroup, 'POST', superCookie, { name: 'Admins', playerIds: ['p-member'] })).statusCode).toBe(400);
+    expect((await invokeV1(createGroup, 'POST', superCookie, { name: 'club board', playerIds: ['p-member'] })).statusCode).toBe(400);
+
+    // List combines live roleGroups (with saved template) + customGroups
     const listRes = await invokeV1(listGroups, 'GET', adminCookie);
-    expect(listRes.statusCode).toBe(200);
     const listBody = JSON.parse(listRes.body!);
-    expect(listBody.groups).toHaveLength(1);
+    expect(listBody.customGroups).toHaveLength(1);
+    expect(listBody.roleGroups.find((g: any) => g.id === 'role:captains_all').defaultMessage.title).toBe('Upload Match Summary');
     expect(listBody.activeSeasonName).toBe('2026 Summer');
-    expect(listBody.quickFills.some((q: any) => q.id === 'captains-vcs')).toBe(true);
 
-    // Update as super_admin
+    // Update custom group as super_admin
     const updateRes = await invokeV1(updateGroup, 'PUT', superCookie, {
       id: created.id,
-      name: 'Team Leadership (C/VC)',
+      name: 'Board & Volunteers',
       description: 'Updated description',
       playerIds: ['p-admin', 'p-vc'],
       defaultMessage: null,
     });
     expect(updateRes.statusCode).toBe(200);
-    const updated = JSON.parse(updateRes.body!).group as NotificationGroup;
-    expect(updated.name).toBe('Team Leadership (C/VC)');
-    expect(updated.playerIds).toEqual(['p-admin', 'p-vc']);
+    const updated = JSON.parse(updateRes.body!).group as CustomNotificationGroup;
+    expect(updated.name).toBe('Board & Volunteers');
     expect(updated.defaultMessage).toBeUndefined();
 
-    // Update missing ID -> 404
-    const missingUpd = await invokeV1(updateGroup, 'PUT', adminCookie, {
-      id: 'does-not-exist',
-      name: 'Ghost',
-      playerIds: ['p-admin'],
+    // Clear role template
+    const clearTplRes = await invokeV1(updateGroup, 'PUT', superCookie, {
+      id: 'role:captains_all',
+      defaultMessage: null,
     });
-    expect(missingUpd.statusCode).toBe(404);
+    expect(clearTplRes.statusCode).toBe(200);
+    expect(read('notification-groups', 'role-templates')['role:captains_all']).toBeUndefined();
 
-    // Delete as admin
+    // Update missing ID -> 404
+    expect((await invokeV1(updateGroup, 'PUT', adminCookie, { id: 'does-not-exist', name: 'Ghost', playerIds: ['p-admin'] })).statusCode).toBe(404);
+    expect((await invokeV1(updateGroup, 'PUT', adminCookie, { id: 'role:unknown_rule', defaultMessage: null })).statusCode).toBe(404);
+
+    // Delete custom group
     const delRes = await invokeV1(deleteGroup, 'DELETE', adminCookie, undefined, { id: created.id });
     expect(delRes.statusCode).toBe(200);
     expect(read('notification-groups', 'groups-all')).toEqual([]);
+    expect((await invokeV1(deleteGroup, 'DELETE', adminCookie, undefined, { id: created.id })).statusCode).toBe(404);
 
-    // Delete again -> 404
-    const delMissing = await invokeV1(deleteGroup, 'DELETE', adminCookie, undefined, { id: created.id });
-    expect(delMissing.statusCode).toBe(404);
-
-    // Audit trail captured create, update, delete
     expect(auditCalls.map((a) => a.action)).toEqual([
+      'notification_group_template_update',
       'notification_group_create',
       'notification_group_update',
+      'notification_group_template_update',
       'notification_group_delete',
     ]);
   });
@@ -338,7 +396,7 @@ describe('notification-groups CRUD functions', () => {
   });
 });
 
-describe('push-send with notification groups', () => {
+describe('push-send with live role-based & custom groups', () => {
   const send = (body: unknown, cookie = cookieFor('p-admin', 'admin')) =>
     pushSend(
       new Request('https://gscc.test/.netlify/functions/push-send', {
@@ -352,18 +410,10 @@ describe('push-send with notification groups', () => {
   beforeEach(() => {
     put('notification-groups', 'groups-all', [
       {
-        id: 'g-leaders',
-        name: 'Captains & VCs',
-        playerIds: ['p-admin', 'p-vc', 'p-suspended'],
-        createdAt: '',
-        createdBy: 'p-admin',
-        updatedAt: '',
-        updatedBy: 'p-admin',
-      },
-      {
-        id: 'g-umpires',
-        name: 'Club Umpires',
-        playerIds: ['p-vc', 'p-super'],
+        id: 'g-board',
+        kind: 'custom',
+        name: 'Club Board',
+        playerIds: ['p-admin', 'p-inactive', 'p-deleted', 'p-suspended'],
         createdAt: '',
         createdBy: 'p-admin',
         updatedAt: '',
@@ -373,6 +423,8 @@ describe('push-send with notification groups', () => {
     put('push-subscriptions', 'subscriptions', [
       { playerId: 'p-admin', email: 'admin@test.local', subscription: { endpoint: 'https://push.test/admin' }, createdAt: '' },
       { playerId: 'p-member', email: 'maya@test.local', subscription: { endpoint: 'https://push.test/member' }, createdAt: '' },
+      { playerId: 'p-inactive', email: 'ian@test.local', subscription: { endpoint: 'https://push.test/inactive' }, createdAt: '' },
+      { playerId: 'p-deleted', email: 'del@test.local', subscription: { endpoint: 'https://push.test/deleted' }, createdAt: '' },
       { playerId: 'p-suspended', email: 'sue@test.local', subscription: { endpoint: 'https://push.test/suspended' }, createdAt: '' },
     ]);
     put('push-subscriptions', 'expo-tokens', [
@@ -381,46 +433,87 @@ describe('push-send with notification groups', () => {
     ]);
   });
 
-  it('sends only to active subscribed members of the selected groups and deduplicates overlap', async () => {
-    const res = await send({
-      title: 'Upload Match Summary',
-      body: 'Captains & VCs: please fill out the scorecard.',
+  it('resolves role-based groups live at send time and updates immediately when a captain changes', async () => {
+    // First send to Tigers — Captain & VC -> Alex (web) + Vikram (expo)
+    const first = await send({
+      title: 'Tigers Captains',
+      body: 'Please submit scorecard.',
       url: '/admin/fixtures',
-      groupIds: ['g-leaders', 'g-umpires'],
+      groupIds: ['role:team_captains:tigers'],
+    });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({
+      sent: 2,
+      total: 2,
+      groups: ['Tigers — Captain & VC'],
+    });
+    expect(webSent.map((w) => w.endpoint)).toEqual(['https://push.test/admin']);
+    expect(expoSent.map((e) => e.to)).toEqual(['ExponentPushToken[vc_device_111111]']);
+
+    // Now swap Tigers captain in core roster from Alex to Maya (without touching notification-groups!)
+    webSent.length = 0;
+    expoSent.length = 0;
+    put('core-roster', 'core-roster-season-2026', [
+      { id: 'r1', playerId: 'p-member', playerName: 'Maya Member', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
+      { id: 'r2', playerId: 'p-vc', playerName: 'Vikram VC', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isViceCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
+      { id: 'r4', playerId: 'p-super', playerName: 'Sam Super', teamName: 'Bulls', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
+    ]);
+
+    const second = await send({
+      title: 'Tigers Captains',
+      body: 'Updated captain check.',
+      url: '/admin/fixtures',
+      groupIds: ['role:team_captains:tigers'],
+    });
+    expect(second.status).toBe(200);
+    expect(webSent.map((w) => w.endpoint)).toEqual(['https://push.test/member']);
+    expect(expoSent.map((e) => e.to)).toEqual(['ExponentPushToken[vc_device_111111]']);
+  });
+
+  it('excludes inactive, deleted, and unapproved players in custom groups & playerIds and deduplicates overlap with role groups', async () => {
+    // Combine custom group (contains inactive, deleted, suspended + p-admin) with live role:admins (p-admin + p-super)
+    const res = await send({
+      title: 'Admin & Board Update',
+      body: 'Meeting tonight.',
+      url: '/admin/fixtures',
+      groupIds: ['g-board', 'role:admins'],
     });
     expect(res.status).toBe(200);
     const data = await res.json();
-    // p-admin (web), p-vc (expo, deduplicated across both groups), p-super (expo);
-    // p-member excluded (not in groups), p-suspended excluded (suspended account)
+    // Only p-admin (deduped) + p-super receive it; p-inactive, p-deleted, p-suspended are excluded!
     expect(data).toMatchObject({
-      sent: 3,
-      total: 3,
+      sent: 2,
+      total: 2,
       expired: 0,
-      groups: ['Captains & VCs', 'Club Umpires'],
+      groups: ['Club Board', 'Admins'],
     });
     expect(webSent.map((w) => w.endpoint)).toEqual(['https://push.test/admin']);
-    expect(webSent[0].payload.url).toBe('/admin/fixtures');
-    expect(expoSent.map((e) => e.to).sort()).toEqual([
-      'ExponentPushToken[super_device_2222]',
-      'ExponentPushToken[vc_device_111111]',
-    ]);
+    expect(expoSent.map((e) => e.to)).toEqual(['ExponentPushToken[super_device_2222]']);
     expect(auditCalls.some((a) => a.action === 'push_notification_send')).toBe(true);
+
+    // Direct playerIds also filters out inactive/deleted/unapproved players
+    webSent.length = 0;
+    const directRes = await send({
+      title: 'Direct test',
+      body: 'Should skip inactive & deleted',
+      url: '/feed',
+      playerIds: ['p-admin', 'p-inactive', 'p-deleted', 'p-suspended'],
+    });
+    expect(directRes.status).toBe(200);
+    expect(webSent.map((w) => w.endpoint)).toEqual(['https://push.test/admin']);
   });
 
   it('refuses empty or unknown groupIds with 400 and never falls back to broadcasting to everyone', async () => {
-    const emptyRes = await send({ title: 'Hi', body: 'Test', groupIds: [] });
-    expect(emptyRes.status).toBe(400);
-
-    const missingRes = await send({ title: 'Hi', body: 'Test', groupIds: ['nonexistent'] });
-    expect(missingRes.status).toBe(400);
-
+    expect((await send({ title: 'Hi', body: 'Test', groupIds: [] })).status).toBe(400);
+    expect((await send({ title: 'Hi', body: 'Test', groupIds: ['nonexistent'] })).status).toBe(400);
+    expect((await send({ title: 'Hi', body: 'Test', groupIds: ['role:team_squad:unknown'] })).status).toBe(400);
     expect(webSent).toHaveLength(0);
     expect(expoSent).toHaveLength(0);
   });
 
-  it('rejects unsafe external URLs with 400', async () => {
-    const res = await send({ title: 'Hi', body: 'Test', url: 'https://evil.example', groupIds: ['g-leaders'] });
-    expect(res.status).toBe(400);
+  it('rejects unsafe external and backslash-relative URLs with 400', async () => {
+    expect((await send({ title: 'Hi', body: 'Test', url: 'https://evil.example', groupIds: ['role:admins'] })).status).toBe(400);
+    expect((await send({ title: 'Hi', body: 'Test', url: '/\\evil.com', groupIds: ['role:admins'] })).status).toBe(400);
     expect(webSent).toHaveLength(0);
   });
 });
