@@ -7,7 +7,7 @@ import { NOTIFICATION_URL_OPTIONS } from '../../types/notificationGroup';
 const cookieHeader = Astro.request.headers.get('cookie');
 let authenticated = false;
 let username = '';
-let userRole = 'admin';
+let userRole: 'admin' | 'super_admin' = 'admin';
 let isAdminUser = false;
 
 if (cookieHeader) {
@@ -19,8 +19,9 @@ if (cookieHeader) {
     const data = await response.json();
     authenticated = data.authenticated;
     username = data.user?.firstName || data.user?.username || '';
-    userRole = data.user?.role_auth || data.user?.role || 'admin';
-    isAdminUser = userRole === 'admin' || userRole === 'super_admin';
+    const rawRole = data.user?.role_auth || data.user?.role || 'admin';
+    isAdminUser = rawRole === 'admin' || rawRole === 'super_admin';
+    userRole = rawRole === 'super_admin' ? 'super_admin' : 'admin';
   } catch {
     authenticated = false;
   }
@@ -103,6 +104,7 @@ if (!isAdminUser) return Astro.redirect('/');
 
         <!-- Groups picker -->
         <div id="group-picker" class="picker" hidden>
+          <p id="send-season-note" class="season-note"></p>
           <div id="send-groups-list" class="send-groups-list"></div>
           <p id="group-picker-note" class="picker-note"></p>
         </div>
@@ -172,54 +174,60 @@ if (!isAdminUser) return Astro.redirect('/');
         <div class="groups-toolbar">
           <div>
             <h2 class="groups-heading">Notification Groups</h2>
-            <p class="groups-subheading">Create reusable recipient lists (e.g. Captains &amp; VCs, Umpires, Squads) with optional default messages.</p>
+            <p class="groups-subheading">Role-based groups stay up to date automatically from active-season rosters and roles. Save custom groups (e.g. Board, Volunteers) and optional default message templates below.</p>
           </div>
-          <button type="button" id="new-group-btn" class="primary-btn">+ New Group</button>
+          <button type="button" id="new-group-btn" class="primary-btn">+ New Custom Group</button>
         </div>
+
+        <p id="manage-season-note" class="season-note"></p>
 
         <div id="groups-status" class="result-box" style="display:none;"></div>
 
-        <!-- Group Create/Edit Editor -->
+        <!-- Group Create/Edit Editor (full form for custom groups; template-only for role groups) -->
         <div id="group-editor" class="notif-card editor-card" hidden>
           <div class="editor-header">
-            <h3 id="editor-title" class="editor-heading">Create Notification Group</h3>
+            <h3 id="editor-title" class="editor-heading">Create Custom Group</h3>
             <button type="button" id="editor-close-btn" class="icon-close-btn" aria-label="Close editor">✕</button>
           </div>
 
+          <div id="role-template-banner" class="season-note" hidden></div>
+
           <div class="fields">
-            <div class="field">
-              <label for="group-name">Group Name <span class="char-count" id="group-name-count">0 / 60</span></label>
-              <input id="group-name" type="text" maxlength="60" placeholder="e.g. Captains & VCs" />
-            </div>
-
-            <div class="field">
-              <label for="group-desc">Description (optional) <span class="char-count" id="group-desc-count">0 / 160</span></label>
-              <input id="group-desc" type="text" maxlength="160" placeholder="e.g. Team leaders for Sunday match summaries and scorecards" />
-            </div>
-
-            <!-- Quick-fill shortcuts -->
-            <div class="field">
-              <div class="label-row">
-                <span class="field-label-text">Quick-fill members</span>
-                <button type="button" id="group-clear-members" class="link-btn">Clear all</button>
+            <div id="custom-fields-wrap" class="fields">
+              <div class="field">
+                <label for="group-name">Group Name <span class="char-count" id="group-name-count">0 / 60</span></label>
+                <input id="group-name" type="text" maxlength="60" placeholder="e.g. Club Board or Matchday Volunteers" />
               </div>
-              <div id="quick-fill-bar" class="quick-fill-bar"></div>
-              <p id="quick-fill-note" class="picker-note"></p>
-            </div>
 
-            <!-- Member picker (all active players) -->
-            <div class="field">
-              <label for="group-player-search">
-                Members
-                <span class="char-count" id="group-member-count">0 selected</span>
-              </label>
-              <div id="group-member-chips" class="chips"></div>
-              <input id="group-player-search" type="search" placeholder="Search all active club players..." autocomplete="off" />
-              <ul id="group-player-list" class="player-list" aria-label="Club players"></ul>
-              <p class="picker-note">You can add any active player, even if they haven't enabled notifications yet.</p>
-            </div>
+              <div class="field">
+                <label for="group-desc">Description (optional) <span class="char-count" id="group-desc-count">0 / 160</span></label>
+                <input id="group-desc" type="text" maxlength="160" placeholder="e.g. Hand-picked volunteers for weekend ground setup" />
+              </div>
 
-            <div class="divider"></div>
+              <!-- Quick-fill shortcuts -->
+              <div class="field">
+                <div class="label-row">
+                  <span class="field-label-text">Quick-fill starting members</span>
+                  <button type="button" id="group-clear-members" class="link-btn">Clear all</button>
+                </div>
+                <div id="quick-fill-bar" class="quick-fill-bar"></div>
+                <p id="quick-fill-note" class="picker-note"></p>
+              </div>
+
+              <!-- Member picker (all active players) -->
+              <div class="field">
+                <label for="group-player-search">
+                  Members
+                  <span class="char-count" id="group-member-count">0 selected</span>
+                </label>
+                <div id="group-member-chips" class="chips"></div>
+                <input id="group-player-search" type="search" placeholder="Search all active club players..." autocomplete="off" />
+                <ul id="group-player-list" class="player-list" aria-label="Club players"></ul>
+                <p class="picker-note">You can add any active player, even if they haven't enabled notifications yet.</p>
+              </div>
+
+              <div class="divider"></div>
+            </div>
 
             <!-- Optional default message template -->
             <div class="section-label">Default message template (optional)</div>
@@ -244,12 +252,13 @@ if (!isAdminUser) return Astro.redirect('/');
           <div id="editor-error" class="result-box error" style="display:none;"></div>
 
           <div class="editor-actions">
+            <button type="button" id="editor-clear-tpl-btn" class="secondary-btn" hidden>Clear Template</button>
             <button type="button" id="editor-cancel-btn" class="secondary-btn">Cancel</button>
             <button type="button" id="editor-save-btn" class="primary-btn">Save Group</button>
           </div>
         </div>
 
-        <!-- Saved groups list -->
+        <!-- Role-based + Custom groups list -->
         <div id="manage-groups-list" class="manage-groups-list">
           <div class="empty-card">Loading groups...</div>
         </div>
@@ -614,7 +623,7 @@ if (!isAdminUser) return Astro.redirect('/');
     background: #FAF7F2;
   }
 
-  .link-btn {
+  .notif-page :global(.link-btn) {
     background: none;
     border: 0;
     padding: 0.25rem 0;
@@ -625,8 +634,59 @@ if (!isAdminUser) return Astro.redirect('/');
     cursor: pointer;
   }
 
-  .link-btn:hover {
+  .notif-page :global(.link-btn:hover) {
     text-decoration: underline;
+  }
+
+  .season-note {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: #57534E;
+    background: #FFFDF5;
+    border: 1px solid #EEDBA0;
+    border-radius: 0.5rem;
+    padding: 0.55rem 0.8rem;
+  }
+
+  .season-note:empty {
+    display: none;
+  }
+
+  .send-groups-list :global(.group-section-label),
+  .manage-groups-list :global(.group-section-label) {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #A9821B;
+    margin-top: 0.35rem;
+  }
+
+  .send-groups-list :global(.group-section-label:first-child),
+  .manage-groups-list :global(.group-section-label:first-child) {
+    margin-top: 0;
+  }
+
+  .send-groups-list :global(.group-name-wrap),
+  .manage-groups-list :global(.group-name-wrap) {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .send-groups-list :global(.live-badge),
+  .manage-groups-list :global(.live-badge) {
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.1rem 0.45rem;
+    border-radius: 999px;
+    background: #FFFDF5;
+    border: 1px solid #C9A227;
+    color: #7D5E0D;
   }
 
   .audience {
@@ -1106,7 +1166,12 @@ if (!isAdminUser) return Astro.redirect('/');
 </style>
 
 <script>
-  import type { NotificationGroup, QuickFillPreset } from '../../types/notificationGroup';
+  import type {
+    CustomNotificationGroup,
+    NotificationGroup,
+    QuickFillPreset,
+    RoleNotificationGroup,
+  } from '../../types/notificationGroup';
 
   type Devices = { web: number; app: number };
   type SimplePlayer = { id: string; name: string; active: boolean };
@@ -1114,6 +1179,8 @@ if (!isAdminUser) return Astro.redirect('/');
   let byPlayer: Record<string, Devices> = {};
   let names: Record<string, string> = {};
   let allActivePlayers: SimplePlayer[] = [];
+  let roleGroups: RoleNotificationGroup[] = [];
+  let customGroups: CustomNotificationGroup[] = [];
   let groups: NotificationGroup[] = [];
   let quickFills: QuickFillPreset[] = [];
   let activeSeasonName: string | null = null;
@@ -1123,10 +1190,20 @@ if (!isAdminUser) return Astro.redirect('/');
 
   // Group editor state
   let editingGroupId: string | null = null;
+  let editingRoleGroup: RoleNotificationGroup | null = null;
   const editorMembers = new Set<string>();
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const audience = () => (document.querySelector('input[name="audience"]:checked') as HTMLInputElement).value;
+
+  function renderSeasonNotes() {
+    const seasonPart = activeSeasonName ? `active season (${activeSeasonName})` : 'active season';
+    const note =
+      `Role-based groups (Captains & VCs, squads, umpires, admins) are resolved live from the ${seasonPart} set-up whenever you view or send. When winter and summer seasons overlap, only the active season is used.`;
+    $('send-season-note').textContent = note;
+    $('manage-season-note').textContent =
+      `${note} Only custom groups and message templates are saved.`;
+  }
 
   function deviceText(d: Devices | undefined) {
     if (!d) return '';
@@ -1216,6 +1293,84 @@ if (!isAdminUser) return Astro.redirect('/');
     updateCharCounts();
   }
 
+  function buildSendGroupRow(g: NotificationGroup) {
+    const stats = groupStats(g);
+    const isChecked = selectedGroupIds.has(g.id);
+
+    const row = document.createElement('label');
+    row.className = `send-group-row${isChecked ? ' selected' : ''}`;
+
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = isChecked;
+    box.addEventListener('change', () => {
+      if (box.checked) {
+        selectedGroupIds.add(g.id);
+        // Convenience: if title & body are empty and this group has a default template, fill it
+        const titleVal = ($('notif-title') as HTMLInputElement).value.trim();
+        const bodyVal = ($('notif-body') as HTMLTextAreaElement).value.trim();
+        if (!titleVal && !bodyVal && g.defaultMessage) {
+          applyMessageTemplate(g.defaultMessage);
+        }
+      } else {
+        selectedGroupIds.delete(g.id);
+      }
+      renderSendGroups();
+      updateSendLabel();
+    });
+
+    const info = document.createElement('div');
+    info.className = 'send-group-info';
+
+    const top = document.createElement('div');
+    top.className = 'send-group-top';
+
+    const nameWrap = document.createElement('span');
+    nameWrap.className = 'group-name-wrap';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'send-group-name';
+    nameEl.textContent = g.name;
+    nameWrap.append(nameEl);
+
+    if (g.kind === 'role') {
+      const live = document.createElement('span');
+      live.className = 'live-badge';
+      live.textContent = 'Live';
+      nameWrap.append(live);
+    }
+
+    const pill = document.createElement('span');
+    pill.className = `reach-pill${stats.subscribed === 0 ? ' warn' : ''}`;
+    pill.textContent = `${stats.total} member${stats.total !== 1 ? 's' : ''} · ${stats.subscribed} subscribed`;
+
+    top.append(nameWrap, pill);
+    info.append(top);
+
+    if (g.description) {
+      const descEl = document.createElement('div');
+      descEl.className = 'send-group-desc';
+      descEl.textContent = g.description;
+      info.append(descEl);
+    }
+
+    if (g.defaultMessage) {
+      const tplBtn = document.createElement('button');
+      tplBtn.type = 'button';
+      tplBtn.className = 'tpl-load-btn';
+      tplBtn.textContent = `Load template: "${g.defaultMessage.title}"`;
+      tplBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        applyMessageTemplate(g.defaultMessage!);
+      });
+      info.append(tplBtn);
+    }
+
+    row.append(box, info);
+    return row;
+  }
+
   function renderSendGroups() {
     const container = $('send-groups-list');
     container.replaceChildren();
@@ -1223,11 +1378,11 @@ if (!isAdminUser) return Astro.redirect('/');
     if (groups.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-card';
-      empty.textContent = 'No notification groups yet. ';
+      empty.textContent = 'No notification groups available yet. ';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'link-btn';
-      btn.textContent = 'Create your first group →';
+      btn.textContent = 'Create your first custom group →';
       btn.addEventListener('click', () => {
         switchTab('groups');
         openEditor(null);
@@ -1239,71 +1394,37 @@ if (!isAdminUser) return Astro.redirect('/');
       return;
     }
 
-    for (const g of groups) {
-      const stats = groupStats(g);
-      const isChecked = selectedGroupIds.has(g.id);
+    if (roleGroups.length > 0) {
+      const roleHeading = document.createElement('div');
+      roleHeading.className = 'group-section-label';
+      roleHeading.textContent = activeSeasonName
+        ? `Role-based groups · ${activeSeasonName}`
+        : 'Role-based groups (live)';
+      container.append(roleHeading);
+      for (const g of roleGroups) container.append(buildSendGroupRow(g));
+    }
 
-      const row = document.createElement('label');
-      row.className = `send-group-row${isChecked ? ' selected' : ''}`;
+    const customHeading = document.createElement('div');
+    customHeading.className = 'group-section-label';
+    customHeading.textContent = 'Custom groups';
+    container.append(customHeading);
 
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = isChecked;
-      box.addEventListener('change', () => {
-        if (box.checked) {
-          selectedGroupIds.add(g.id);
-          // Convenience: if title & body are empty and this group has a default template, fill it
-          const titleVal = ($('notif-title') as HTMLInputElement).value.trim();
-          const bodyVal = ($('notif-body') as HTMLTextAreaElement).value.trim();
-          if (!titleVal && !bodyVal && g.defaultMessage) {
-            applyMessageTemplate(g.defaultMessage);
-          }
-        } else {
-          selectedGroupIds.delete(g.id);
-        }
-        renderSendGroups();
-        updateSendLabel();
+    if (customGroups.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-card';
+      empty.textContent = 'No custom groups saved yet. ';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'link-btn';
+      btn.textContent = 'Create your first custom group →';
+      btn.addEventListener('click', () => {
+        switchTab('groups');
+        openEditor(null);
       });
-
-      const info = document.createElement('div');
-      info.className = 'send-group-info';
-
-      const top = document.createElement('div');
-      top.className = 'send-group-top';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'send-group-name';
-      nameEl.textContent = g.name;
-
-      const pill = document.createElement('span');
-      pill.className = `reach-pill${stats.subscribed === 0 ? ' warn' : ''}`;
-      pill.textContent = `${stats.total} member${stats.total !== 1 ? 's' : ''} · ${stats.subscribed} subscribed`;
-
-      top.append(nameEl, pill);
-      info.append(top);
-
-      if (g.description) {
-        const descEl = document.createElement('div');
-        descEl.className = 'send-group-desc';
-        descEl.textContent = g.description;
-        info.append(descEl);
-      }
-
-      if (g.defaultMessage) {
-        const tplBtn = document.createElement('button');
-        tplBtn.type = 'button';
-        tplBtn.className = 'tpl-load-btn';
-        tplBtn.textContent = `Load template: "${g.defaultMessage.title}"`;
-        tplBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          applyMessageTemplate(g.defaultMessage!);
-        });
-        info.append(tplBtn);
-      }
-
-      row.append(box, info);
-      container.append(row);
+      empty.append(btn);
+      container.append(empty);
+    } else {
+      for (const g of customGroups) container.append(buildSendGroupRow(g));
     }
 
     const summary = selectedGroupsSummary();
@@ -1374,59 +1495,64 @@ if (!isAdminUser) return Astro.redirect('/');
   });
 
   // ---- Manage Groups Tab ----
-  function renderManageGroups() {
-    $('groups-tab-count').textContent = String(groups.length);
-    const list = $('manage-groups-list');
-    list.replaceChildren();
+  function buildManageGroupCard(g: NotificationGroup) {
+    const stats = groupStats(g);
+    const card = document.createElement('div');
+    card.className = 'group-card';
 
-    if (groups.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-card';
-      empty.textContent = 'No groups created yet. Click "+ New Group" to create one (for example, Captains & VCs).';
-      list.append(empty);
-      return;
+    const head = document.createElement('div');
+    head.className = 'group-card-head';
+
+    const titleWrap = document.createElement('div');
+    const nameRow = document.createElement('div');
+    nameRow.className = 'group-name-wrap';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'group-card-title';
+    titleEl.textContent = g.name;
+    nameRow.append(titleEl);
+
+    if (g.kind === 'role') {
+      const live = document.createElement('span');
+      live.className = 'live-badge';
+      live.textContent = 'Live';
+      nameRow.append(live);
+    }
+    titleWrap.append(nameRow);
+
+    if (g.description) {
+      const descEl = document.createElement('div');
+      descEl.className = 'group-card-desc';
+      descEl.textContent = g.description;
+      titleWrap.append(descEl);
     }
 
-    for (const g of groups) {
-      const stats = groupStats(g);
-      const card = document.createElement('div');
-      card.className = 'group-card';
+    const badges = document.createElement('div');
+    badges.className = 'group-card-badges';
+    const totalPill = document.createElement('span');
+    totalPill.className = 'stat-pill';
+    totalPill.textContent = `${stats.total} member${stats.total !== 1 ? 's' : ''}`;
+    const subPill = document.createElement('span');
+    subPill.className = `stat-pill${stats.subscribed > 0 ? ' good' : ''}`;
+    subPill.textContent = `${stats.subscribed} with notifications on`;
+    badges.append(totalPill, subPill);
 
-      const head = document.createElement('div');
-      head.className = 'group-card-head';
+    head.append(titleWrap, badges);
+    card.append(head);
 
-      const titleWrap = document.createElement('div');
-      const titleEl = document.createElement('div');
-      titleEl.className = 'group-card-title';
-      titleEl.textContent = g.name;
-      titleWrap.append(titleEl);
-      if (g.description) {
-        const descEl = document.createElement('div');
-        descEl.className = 'group-card-desc';
-        descEl.textContent = g.description;
-        titleWrap.append(descEl);
-      }
-
-      const badges = document.createElement('div');
-      badges.className = 'group-card-badges';
-      const totalPill = document.createElement('span');
-      totalPill.className = 'stat-pill';
-      totalPill.textContent = `${stats.total} member${stats.total !== 1 ? 's' : ''}`;
-      const subPill = document.createElement('span');
-      subPill.className = `stat-pill${stats.subscribed > 0 ? ' good' : ''}`;
-      subPill.textContent = `${stats.subscribed} with notifications on`;
-      badges.append(totalPill, subPill);
-
-      head.append(titleWrap, badges);
-      card.append(head);
-
-      // Member preview chips (up to 8)
-      const preview = document.createElement('div');
-      preview.className = 'member-preview';
-      const sortedNames = stats.memberIds
-        .map((id) => names[id] || 'Unknown player')
-        .sort((a, b) => a.localeCompare(b));
-      const shown = sortedNames.slice(0, 8);
+    // Member preview chips (up to 8)
+    const preview = document.createElement('div');
+    preview.className = 'member-preview';
+    const sortedNames = stats.memberIds
+      .map((id) => names[id] || 'Unknown player')
+      .sort((a, b) => a.localeCompare(b));
+    const shown = sortedNames.slice(0, 8);
+    if (shown.length === 0) {
+      const emptyTag = document.createElement('span');
+      emptyTag.className = 'member-tag';
+      emptyTag.textContent = 'No active players currently match this role';
+      preview.append(emptyTag);
+    } else {
       for (const n of shown) {
         const tag = document.createElement('span');
         tag.className = 'member-tag';
@@ -1439,37 +1565,46 @@ if (!isAdminUser) return Astro.redirect('/');
         more.textContent = `+${sortedNames.length - 8} more`;
         preview.append(more);
       }
-      card.append(preview);
+    }
+    card.append(preview);
 
+    if (g.defaultMessage) {
+      const tpl = document.createElement('div');
+      tpl.className = 'template-preview';
+      tpl.textContent = `Default message: "${g.defaultMessage.title}" → ${g.defaultMessage.url}`;
+      card.append(tpl);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'group-card-actions';
+
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'card-btn send';
+    sendBtn.textContent = 'Send to group';
+    sendBtn.addEventListener('click', () => {
+      selectedGroupIds.clear();
+      selectedGroupIds.add(g.id);
+      const groupsRadio = document.querySelector('input[name="audience"][value="groups"]') as HTMLInputElement;
+      groupsRadio.checked = true;
+      $('group-picker').hidden = false;
+      $('picker').hidden = true;
       if (g.defaultMessage) {
-        const tpl = document.createElement('div');
-        tpl.className = 'template-preview';
-        tpl.textContent = `Default message: "${g.defaultMessage.title}" → ${g.defaultMessage.url}`;
-        card.append(tpl);
+        applyMessageTemplate(g.defaultMessage);
       }
+      renderSendGroups();
+      updateSendLabel();
+      switchTab('send');
+    });
 
-      const actions = document.createElement('div');
-      actions.className = 'group-card-actions';
-
-      const sendBtn = document.createElement('button');
-      sendBtn.type = 'button';
-      sendBtn.className = 'card-btn send';
-      sendBtn.textContent = 'Send to group';
-      sendBtn.addEventListener('click', () => {
-        selectedGroupIds.clear();
-        selectedGroupIds.add(g.id);
-        const groupsRadio = document.querySelector('input[name="audience"][value="groups"]') as HTMLInputElement;
-        groupsRadio.checked = true;
-        $('group-picker').hidden = false;
-        $('picker').hidden = true;
-        if (g.defaultMessage) {
-          applyMessageTemplate(g.defaultMessage);
-        }
-        renderSendGroups();
-        updateSendLabel();
-        switchTab('send');
-      });
-
+    if (g.kind === 'role') {
+      const tplBtn = document.createElement('button');
+      tplBtn.type = 'button';
+      tplBtn.className = 'card-btn';
+      tplBtn.textContent = g.defaultMessage ? 'Edit template' : 'Set template';
+      tplBtn.addEventListener('click', () => openRoleTemplateEditor(g));
+      actions.append(sendBtn, tplBtn);
+    } else {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'card-btn';
@@ -1483,8 +1618,48 @@ if (!isAdminUser) return Astro.redirect('/');
       delBtn.addEventListener('click', () => deleteGroup(g));
 
       actions.append(sendBtn, editBtn, delBtn);
-      card.append(actions);
-      list.append(card);
+    }
+
+    card.append(actions);
+    return card;
+  }
+
+  function renderManageGroups() {
+    $('groups-tab-count').textContent = String(groups.length);
+    const list = $('manage-groups-list');
+    list.replaceChildren();
+
+    if (roleGroups.length > 0) {
+      const roleHeading = document.createElement('div');
+      roleHeading.className = 'group-section-label';
+      roleHeading.textContent = activeSeasonName
+        ? `Role-based groups · ${activeSeasonName} (automatic)`
+        : 'Role-based groups (automatic)';
+      list.append(roleHeading);
+      for (const g of roleGroups) list.append(buildManageGroupCard(g));
+    }
+
+    const customHeading = document.createElement('div');
+    customHeading.className = 'group-section-label';
+    customHeading.textContent = `Custom groups (${customGroups.length})`;
+    list.append(customHeading);
+
+    if (customGroups.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-card';
+      empty.textContent = 'No custom groups saved yet (e.g. Board, Volunteers). ';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'link-btn';
+      btn.textContent = 'Create your first custom group →';
+      btn.addEventListener('click', () => openEditor(null));
+      empty.append(btn);
+      list.append(empty);
+      return;
+    }
+
+    for (const g of customGroups) {
+      list.append(buildManageGroupCard(g));
     }
   }
 
@@ -1575,7 +1750,32 @@ if (!isAdminUser) return Astro.redirect('/');
     }
   }
 
-  function openEditor(group: NotificationGroup | null, prefillPlayerIds?: string[]) {
+  function openRoleTemplateEditor(group: RoleNotificationGroup) {
+    editingRoleGroup = group;
+    editingGroupId = group.id;
+    editorMembers.clear();
+
+    $('custom-fields-wrap').hidden = true;
+    const banner = $('role-template-banner');
+    banner.textContent = `Default message template for "${group.name}". Members are resolved live from the active season — only this optional template is saved.`;
+    banner.hidden = false;
+
+    $('editor-title').textContent = `Template for "${group.name}"`;
+    ($('group-tpl-title') as HTMLInputElement).value = group.defaultMessage?.title || '';
+    ($('group-tpl-body') as HTMLTextAreaElement).value = group.defaultMessage?.body || '';
+    ($('group-tpl-url') as HTMLSelectElement).value = group.defaultMessage?.url || '/admin/fixtures';
+    $('editor-clear-tpl-btn').hidden = !group.defaultMessage;
+    ($('editor-save-btn') as HTMLButtonElement).textContent = 'Save Template';
+    $('editor-error').style.display = 'none';
+    $('groups-status').style.display = 'none';
+
+    updateEditorCounts();
+    $('group-editor').hidden = false;
+    $('group-tpl-title').focus();
+  }
+
+  function openEditor(group: CustomNotificationGroup | null, prefillPlayerIds?: string[]) {
+    editingRoleGroup = null;
     editingGroupId = group ? group.id : null;
     editorMembers.clear();
     if (group) {
@@ -1584,7 +1784,12 @@ if (!isAdminUser) return Astro.redirect('/');
       for (const id of prefillPlayerIds) editorMembers.add(id);
     }
 
-    $('editor-title').textContent = group ? `Edit "${group.name}"` : 'Create Notification Group';
+    $('custom-fields-wrap').hidden = false;
+    $('role-template-banner').hidden = true;
+    $('editor-clear-tpl-btn').hidden = true;
+    ($('editor-save-btn') as HTMLButtonElement).textContent = 'Save Group';
+
+    $('editor-title').textContent = group ? `Edit "${group.name}"` : 'Create Custom Group';
     ($('group-name') as HTMLInputElement).value = group?.name || '';
     ($('group-desc') as HTMLInputElement).value = group?.description || '';
     ($('group-tpl-title') as HTMLInputElement).value = group?.defaultMessage?.title || '';
@@ -1605,6 +1810,7 @@ if (!isAdminUser) return Astro.redirect('/');
 
   function closeEditor() {
     editingGroupId = null;
+    editingRoleGroup = null;
     $('group-editor').hidden = true;
     $('editor-error').style.display = 'none';
   }
@@ -1612,6 +1818,34 @@ if (!isAdminUser) return Astro.redirect('/');
   $('new-group-btn').addEventListener('click', () => openEditor(null));
   $('editor-close-btn').addEventListener('click', closeEditor);
   $('editor-cancel-btn').addEventListener('click', closeEditor);
+  $('editor-clear-tpl-btn').addEventListener('click', async () => {
+    if (!editingRoleGroup) return;
+    const roleGroup = editingRoleGroup;
+    const errEl = $('editor-error');
+    errEl.style.display = 'none';
+    try {
+      const res = await fetch('/.netlify/functions/notification-groups-update', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: roleGroup.id, defaultMessage: null }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || 'Could not clear template.';
+        errEl.style.display = 'block';
+        return;
+      }
+      closeEditor();
+      await loadGroups();
+      const statusEl = $('groups-status');
+      statusEl.className = 'result-box success';
+      statusEl.textContent = `Cleared default message template for "${roleGroup.name}".`;
+      statusEl.style.display = 'block';
+    } catch {
+      errEl.textContent = 'Network error. Please try again.';
+      errEl.style.display = 'block';
+    }
+  });
   $('group-clear-members').addEventListener('click', () => {
     editorMembers.clear();
     renderEditorChips();
@@ -1625,8 +1859,6 @@ if (!isAdminUser) return Astro.redirect('/');
   $('group-tpl-body').addEventListener('input', updateEditorCounts);
 
   $('editor-save-btn').addEventListener('click', async () => {
-    const name = ($('group-name') as HTMLInputElement).value.trim();
-    const description = ($('group-desc') as HTMLInputElement).value.trim();
     const tplTitle = ($('group-tpl-title') as HTMLInputElement).value.trim();
     const tplBody = ($('group-tpl-body') as HTMLTextAreaElement).value.trim();
     const tplUrl = ($('group-tpl-url') as HTMLSelectElement).value;
@@ -1634,6 +1866,49 @@ if (!isAdminUser) return Astro.redirect('/');
     const saveBtn = $('editor-save-btn') as HTMLButtonElement;
 
     errEl.style.display = 'none';
+    if ((tplTitle && !tplBody) || (!tplTitle && tplBody)) {
+      errEl.textContent = 'Default message needs both a title and a body (or leave both blank).';
+      errEl.style.display = 'block';
+      return;
+    }
+
+    if (editingRoleGroup) {
+      const roleGroup = editingRoleGroup;
+      const defaultMessage = tplTitle && tplBody ? { title: tplTitle, body: tplBody, url: tplUrl } : null;
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+      try {
+        const res = await fetch('/.netlify/functions/notification-groups-update', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: roleGroup.id, defaultMessage }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          errEl.textContent = data.error || 'Could not save template.';
+          errEl.style.display = 'block';
+        } else {
+          closeEditor();
+          await loadGroups();
+          const statusEl = $('groups-status');
+          statusEl.className = 'result-box success';
+          statusEl.textContent = defaultMessage
+            ? `Saved default template for "${roleGroup.name}".`
+            : `Cleared default template for "${roleGroup.name}".`;
+          statusEl.style.display = 'block';
+        }
+      } catch {
+        errEl.textContent = 'Network error. Please try again.';
+        errEl.style.display = 'block';
+      }
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save Template';
+      return;
+    }
+
+    const name = ($('group-name') as HTMLInputElement).value.trim();
+    const description = ($('group-desc') as HTMLInputElement).value.trim();
+
     if (!name) {
       errEl.textContent = 'Please enter a group name.';
       errEl.style.display = 'block';
@@ -1641,11 +1916,6 @@ if (!isAdminUser) return Astro.redirect('/');
     }
     if (editorMembers.size === 0) {
       errEl.textContent = 'Please select at least one player for the group.';
-      errEl.style.display = 'block';
-      return;
-    }
-    if ((tplTitle && !tplBody) || (!tplTitle && tplBody)) {
-      errEl.textContent = 'Default message needs both a title and a body (or leave both blank).';
       errEl.style.display = 'block';
       return;
     }
@@ -1680,8 +1950,8 @@ if (!isAdminUser) return Astro.redirect('/');
         const statusEl = $('groups-status');
         statusEl.className = 'result-box success';
         statusEl.textContent = wasEdit
-          ? `Updated group "${data.group.name}".`
-          : `Created group "${data.group.name}".`;
+          ? `Updated custom group "${data.group.name}".`
+          : `Created custom group "${data.group.name}".`;
         statusEl.style.display = 'block';
       }
     } catch {
@@ -1692,7 +1962,7 @@ if (!isAdminUser) return Astro.redirect('/');
     saveBtn.textContent = 'Save Group';
   });
 
-  async function deleteGroup(g: NotificationGroup) {
+  async function deleteGroup(g: CustomNotificationGroup) {
     if (!confirm(`Delete notification group "${g.name}"? This cannot be undone.`)) return;
     const statusEl = $('groups-status');
     statusEl.style.display = 'none';
@@ -1781,7 +2051,9 @@ if (!isAdminUser) return Astro.redirect('/');
       const res = await fetch('/.netlify/functions/notification-groups-list');
       if (!res.ok) throw new Error();
       const data = await res.json();
-      groups = Array.isArray(data.groups) ? data.groups : [];
+      roleGroups = Array.isArray(data.roleGroups) ? data.roleGroups : [];
+      customGroups = Array.isArray(data.customGroups) ? data.customGroups : [];
+      groups = Array.isArray(data.groups) ? data.groups : [...roleGroups, ...customGroups];
       quickFills = Array.isArray(data.quickFills) ? data.quickFills : [];
       activeSeasonName = data.activeSeasonName || null;
 
@@ -1791,9 +2063,10 @@ if (!isAdminUser) return Astro.redirect('/');
         if (!validIds.has(id)) selectedGroupIds.delete(id);
       }
 
+      renderSeasonNotes();
       renderSendGroups();
       renderManageGroups();
-      if (!$('group-editor').hidden) renderQuickFills();
+      if (!$('group-editor').hidden && !editingRoleGroup) renderQuickFills();
     } catch {
       $('manage-groups-list').innerHTML = '<div class="empty-card">Could not load notification groups.</div>';
     }
