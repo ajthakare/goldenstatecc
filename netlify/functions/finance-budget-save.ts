@@ -5,12 +5,24 @@ import { addAuditLog } from '../../src/utils/auditLog';
 import { isValidDebitCategory } from '../../src/utils/finance';
 import { canAccessFinance } from './_admin-auth';
 import {
+  getOwnEntry,
   inferPreviousSeasonId,
+  isSafeRecordKey,
   jsonResponse,
   loadSeasonFinanceDoc,
   loadSeasonsList,
+  parseJsonBody,
   updateSeasonFinanceDoc,
 } from './_finance';
+
+function parseFiniteNonNegativeNumber(raw: unknown, fieldName: string): number {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Invalid ${fieldName}: must be a finite non-negative number`);
+  }
+  return n;
+}
 
 /**
  * Save or clone the Pre-Season Budget Planner for a season.
@@ -30,8 +42,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(403, { error: 'Forbidden: Finance access required' });
   }
 
+  const body = parseJsonBody(event.body);
+  if (!body) {
+    return jsonResponse(400, { error: 'Invalid JSON request body' });
+  }
+
   try {
-    const body = JSON.parse(event.body || '{}');
     const { seasonId, action = 'save' } = body;
     if (!seasonId || typeof seasonId !== 'string') {
       return jsonResponse(400, { error: 'seasonId is required' });
@@ -44,6 +60,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     const actor = session.username || session.email || 'admin';
     const now = new Date().toISOString();
     const defaultPrev = inferPreviousSeasonId(seasons, seasonId);
+    const targetTeams = (season.teams || []).map((t) => t.teamName);
+    const targetTeamList = targetTeams.length > 0 ? targetTeams : ['All Teams'];
 
     if (action === 'clone') {
       const sourceSeasonId = String(body.sourceSeasonId || '');
@@ -53,11 +71,32 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         return jsonResponse(404, { error: 'Source season has no budget items to clone' });
       }
 
-      const clonedItems: BudgetLineItem[] = sourceDoc.budget.items.map((item) => ({
-        ...item,
-        id: crypto.randomUUID(),
-        teamAmountsCents: item.teamAmountsCents ? { ...item.teamAmountsCents } : undefined,
-      }));
+      let prunedOrphanedTeams = false;
+      const clonedItems: BudgetLineItem[] = sourceDoc.budget.items.map((item) => {
+        let remappedTeamAmounts: Record<string, number> | undefined;
+        if (item.allocationMode === 'per_team') {
+          remappedTeamAmounts = {};
+          const sourceMap = item.teamAmountsCents || {};
+          for (const t of targetTeamList) {
+            remappedTeamAmounts[t] = Math.max(0, Math.round(getOwnEntry(sourceMap, t) ?? 0));
+          }
+          for (const [k, v] of Object.entries(sourceMap)) {
+            if (!targetTeamList.includes(k) && v) {
+              prunedOrphanedTeams = true;
+            }
+          }
+        }
+        return {
+          ...item,
+          id: crypto.randomUUID(),
+          teamAmountsCents: remappedTeamAmounts,
+        };
+      });
+
+      const expectedSponsorshipCents = Math.max(
+        0,
+        Math.round(parseFiniteNonNegativeNumber(sourceDoc.budget.expectedSponsorshipCents, 'expectedSponsorshipCents'))
+      );
 
       const saved = await updateSeasonFinanceDoc(
         seasonId,
@@ -68,7 +107,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             ...doc,
             budget: {
               items: clonedItems,
-              expectedSponsorshipCents: sourceDoc.budget.expectedSponsorshipCents || 0,
+              expectedSponsorshipCents,
               carryForwardOffsetCents: 0,
               updatedAt: now,
               updatedBy: actor,
@@ -79,7 +118,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
                 at: now,
                 by: actor,
                 action: 'imported',
-                summary: `Cloned ${clonedItems.length} budget item(s) from ${sourceDoc.seasonName}`,
+                summary: `Cloned ${clonedItems.length} budget item(s) from ${sourceDoc.seasonName}${prunedOrphanedTeams ? ' (aligned per-team splits to current season teams)' : ''}`,
               },
             ],
           };
@@ -88,7 +127,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       );
 
       await addAuditLog(actor, 'finance_budget_clone', `Cloned budget from ${sourceDoc.seasonName} to ${season.name}`, seasonId);
-      return jsonResponse(200, { success: true, doc: saved });
+      return jsonResponse(200, { success: true, prunedOrphanedTeams, doc: saved });
     }
 
     if (!Array.isArray(body.items)) {
@@ -97,20 +136,26 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
 
     const sanitizedItems: BudgetLineItem[] = [];
     for (const raw of body.items) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return jsonResponse(400, { error: 'Each budget item must be an object' });
+      }
       const description = String(raw.description || '').trim();
       if (!description) continue;
       const category = isValidDebitCategory(String(raw.category || ''))
         ? raw.category
         : 'other_debit';
-      const qty = Math.max(0, Number(raw.qty) || 0);
-      const unitPriceCents = Math.max(0, Math.round(Number(raw.unitPriceCents) || 0));
+      const qty = parseFiniteNonNegativeNumber(raw.qty, 'qty');
+      const unitPriceCents = Math.round(parseFiniteNonNegativeNumber(raw.unitPriceCents, 'unitPriceCents'));
       const allocationMode = raw.allocationMode === 'per_team' ? 'per_team' : 'all_teams';
 
       let teamAmountsCents: Record<string, number> | undefined;
-      if (allocationMode === 'per_team' && raw.teamAmountsCents && typeof raw.teamAmountsCents === 'object') {
+      if (allocationMode === 'per_team' && raw.teamAmountsCents && typeof raw.teamAmountsCents === 'object' && !Array.isArray(raw.teamAmountsCents)) {
         teamAmountsCents = {};
         for (const [k, v] of Object.entries(raw.teamAmountsCents)) {
-          teamAmountsCents[k] = Math.max(0, Math.round(Number(v) || 0));
+          if (!isSafeRecordKey(k)) {
+            return jsonResponse(400, { error: `Invalid team key "${String(k)}"` });
+          }
+          teamAmountsCents[k] = Math.round(parseFiniteNonNegativeNumber(v, `teamAmountsCents.${k}`));
         }
       }
 
@@ -126,8 +171,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       });
     }
 
-    const expectedSponsorshipCents = Math.max(0, Math.round(Number(body.expectedSponsorshipCents) || 0));
-    const carryForwardOffsetCents = Math.max(0, Math.round(Number(body.carryForwardOffsetCents) || 0));
+    const expectedSponsorshipCents = Math.round(
+      parseFiniteNonNegativeNumber(body.expectedSponsorshipCents, 'expectedSponsorshipCents')
+    );
+    const carryForwardOffsetCents = Math.round(
+      parseFiniteNonNegativeNumber(body.carryForwardOffsetCents, 'carryForwardOffsetCents')
+    );
 
     const saved = await updateSeasonFinanceDoc(
       seasonId,
@@ -161,6 +210,6 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(200, { success: true, doc: saved });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Failed to save budget';
-    return jsonResponse(/closed|required/i.test(msg) ? 400 : 500, { error: msg });
+    return jsonResponse(/closed|required|invalid/i.test(msg) ? 400 : 500, { error: msg });
   }
 };

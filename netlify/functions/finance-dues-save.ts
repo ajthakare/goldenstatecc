@@ -9,6 +9,7 @@ import {
 } from '../../src/types/finance';
 import { addAuditLog } from '../../src/utils/auditLog';
 import {
+  buildUnlinkedDuesSlug,
   computePlayerDuesSummary,
   formatCents,
   normalizeIsoDate,
@@ -16,11 +17,15 @@ import {
 } from '../../src/utils/finance';
 import { canAccessFinance } from './_admin-auth';
 import {
+  getOwnEntry,
   inferPreviousSeasonId,
+  isSafeRecordKey,
   jsonResponse,
   loadSeasonClubContext,
   loadSeasonFinanceDoc,
   loadSeasonsList,
+  parseJsonBody,
+  resolveSeasonMeta,
   updateSeasonFinanceDoc,
 } from './_finance';
 
@@ -44,8 +49,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(403, { error: 'Forbidden: Finance access required' });
   }
 
+  const body = parseJsonBody(event.body);
+  if (!body) {
+    return jsonResponse(400, { error: 'Invalid JSON request body' });
+  }
+
   try {
-    const body = JSON.parse(event.body || '{}');
     const { seasonId, action } = body;
     if (!seasonId || typeof seasonId !== 'string') {
       return jsonResponse(400, { error: 'seasonId is required' });
@@ -75,7 +84,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       }
 
       const candidates = players.filter((p) => {
-        if (p.accountDeletedAt) return false;
+        if (p.accountDeletedAt || !isSafeRecordKey(p.id)) return false;
         if (mode === 'core') return coreByPlayer.has(p.id);
         return p.isActive || coreByPlayer.has(p.id);
       });
@@ -86,9 +95,10 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         season.name,
         (doc) => {
           if (doc.status === 'closed') throw new Error('Season is closed. Unlock before populating roster.');
+          addedCount = 0;
           const nextDues = { ...doc.dues };
           for (const p of candidates) {
-            if (nextDues[p.id]) continue;
+            if (getOwnEntry(nextDues, p.id)) continue;
             const teams = coreByPlayer.get(p.id) || [];
             const isCore = teams.length > 0;
             const tier: DuesTier = isCore || p.isFullTimeMember ? 'full_time' : 'part_time';
@@ -144,44 +154,65 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     // ------------------------------------------------------------------------
     if (action === 'upsert_dues') {
       const playerName = String(body.playerName || '').trim();
-      const playerId = body.playerId ? String(body.playerId).trim() : undefined;
-      const duesId =
-        (typeof body.id === 'string' && body.id.trim()) ||
-        playerId ||
-        `import-${playerName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || crypto.randomUUID().slice(0, 8)}`;
-
       if (!playerName) {
         return jsonResponse(400, { error: 'playerName is required' });
+      }
+
+      const explicitId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+      const playerId = body.playerId ? String(body.playerId).trim() : undefined;
+      if (explicitId !== undefined && !isSafeRecordKey(explicitId)) {
+        return jsonResponse(400, { error: 'Invalid dues record id' });
+      }
+      if (playerId !== undefined && !isSafeRecordKey(playerId)) {
+        return jsonResponse(400, { error: 'Invalid playerId' });
       }
 
       const tier = sanitizeTier(body.tier);
       const rawRollover = Number(body.rolloverCreditCents ?? 0);
       const rawPtAdj = Number(body.ptGameAdjustment ?? 0);
-      if (!Number.isFinite(rawRollover) || !Number.isFinite(rawPtAdj)) {
+      if (!Number.isFinite(rawRollover) || rawRollover < 0 || !Number.isFinite(rawPtAdj)) {
         return jsonResponse(400, { error: 'Invalid numeric dues adjustment' });
       }
       const rolloverCreditCents = Math.max(0, Math.round(rawRollover));
       const ptGameAdjustment = Math.round(rawPtAdj);
-      const ptRateOverrideCents =
-        body.ptRateOverrideCents === null || body.ptRateOverrideCents === undefined || body.ptRateOverrideCents === ''
-          ? null
-          : Number.isFinite(Number(body.ptRateOverrideCents))
-            ? Math.max(0, Math.round(Number(body.ptRateOverrideCents)))
-            : null;
+
+      let ptRateOverrideCents: number | null = null;
+      if (body.ptRateOverrideCents !== null && body.ptRateOverrideCents !== undefined && body.ptRateOverrideCents !== '') {
+        const rawRate = Number(body.ptRateOverrideCents);
+        if (!Number.isFinite(rawRate) || rawRate < 0) {
+          return jsonResponse(400, { error: 'Invalid ptRateOverrideCents' });
+        }
+        ptRateOverrideCents = Math.round(rawRate);
+      }
+
       if (
         body.expectedFeeCents !== undefined &&
         body.expectedFeeCents !== null &&
-        !Number.isFinite(Number(body.expectedFeeCents))
+        (!Number.isFinite(Number(body.expectedFeeCents)) || Number(body.expectedFeeCents) < 0)
       ) {
         return jsonResponse(400, { error: 'Invalid expectedFeeCents' });
       }
 
+      let resolvedDuesId = explicitId || playerId || `import-${buildUnlinkedDuesSlug(playerName)}`;
       const saved = await updateSeasonFinanceDoc(
         seasonId,
         season.name,
         (doc) => {
-          if (doc.status === 'closed') throw new Error('Season is closed. Use Record Payment for late straggler payments, or unlock season.');
-          const existing = doc.dues[duesId];
+          if (doc.status === 'closed') {
+            throw new Error('Season is closed. Use Record Payment for late straggler payments, or unlock season.');
+          }
+          // Disambiguate colliding unlinked slugs when creating a brand-new guest record
+          let targetId = explicitId || playerId || `import-${buildUnlinkedDuesSlug(playerName)}`;
+          if (!explicitId && !playerId) {
+            const base = targetId;
+            let suffix = 2;
+            while (getOwnEntry(doc.dues, targetId)) {
+              targetId = `${base}-${suffix++}`;
+            }
+          }
+          resolvedDuesId = targetId;
+
+          const existing = getOwnEntry(doc.dues, targetId);
           const expectedFeeCents =
             tier === 'full_time' || tier === 'concession'
               ? Math.max(
@@ -193,7 +224,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
               : 0;
 
           const nextRec: PlayerSeasonDues = {
-            id: duesId,
+            id: targetId,
             playerId: playerId ?? existing?.playerId,
             playerName,
             teamHint: typeof body.teamHint === 'string' ? body.teamHint.trim() || undefined : existing?.teamHint,
@@ -201,8 +232,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             expectedFeeCents,
             feeReason: typeof body.feeReason === 'string' ? body.feeReason.trim() || undefined : existing?.feeReason,
             rolloverCreditCents,
-            rolloverFromSeasonId: typeof body.rolloverFromSeasonId === 'string' ? body.rolloverFromSeasonId.trim() || undefined : existing?.rolloverFromSeasonId,
-            rolloverNote: typeof body.rolloverNote === 'string' ? body.rolloverNote.trim() || undefined : existing?.rolloverNote,
+            rolloverFromSeasonId:
+              typeof body.rolloverFromSeasonId === 'string'
+                ? body.rolloverFromSeasonId.trim() || undefined
+                : existing?.rolloverFromSeasonId,
+            rolloverNote:
+              typeof body.rolloverNote === 'string' ? body.rolloverNote.trim() || undefined : existing?.rolloverNote,
             ptGameAdjustment,
             ptRateOverrideCents,
             payments: existing?.payments || [],
@@ -233,13 +268,13 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
 
           return {
             ...doc,
-            dues: { ...doc.dues, [duesId]: nextRec },
+            dues: { ...doc.dues, [targetId]: nextRec },
           };
         },
         defaultPrev
       );
 
-      await addAuditLog(actor, 'finance_dues_upsert', `Updated dues for ${playerName} (${season.name})`, duesId);
+      await addAuditLog(actor, 'finance_dues_upsert', `Updated dues for ${playerName} (${season.name})`, resolvedDuesId);
       return jsonResponse(200, { success: true, doc: saved });
     }
 
@@ -257,7 +292,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         const targetObj = seasons.find((s) => s.id === requestedTarget && s.id !== seasonId);
         if (!targetObj) {
           return jsonResponse(400, {
-            error: 'Cannot settle a late payment on a closed season because no other open season exists to receive the cash credit.',
+            error:
+              'Cannot settle a late payment on a closed season because no other open season exists to receive the cash credit.',
           });
         }
         const targetDoc = await loadSeasonFinanceDoc(targetObj.id, { strong: true });
@@ -284,10 +320,10 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       if (action === 'record_payment') {
         const duesId = String(body.duesId || '').trim();
         const amountCents = Math.round(Number(body.amountCents));
-        if (!duesId || !Number.isFinite(amountCents) || amountCents <= 0) {
-          return jsonResponse(400, { error: 'duesId and positive amountCents are required' });
+        if (!isSafeRecordKey(duesId) || !Number.isFinite(amountCents) || amountCents <= 0) {
+          return jsonResponse(400, { error: 'Valid duesId and positive amountCents are required' });
         }
-        if (!currentDoc?.dues[duesId]) {
+        if (!getOwnEntry(currentDoc?.dues, duesId)) {
           return jsonResponse(404, { error: 'Player dues record not found' });
         }
         specs.push({
@@ -296,12 +332,18 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
           kind: body.kind === 'pt_game_fee' ? 'pt_game_fee' : 'season_fee',
         });
       } else {
-        const duesIds: string[] = Array.isArray(body.duesIds) ? body.duesIds.map(String) : [];
-        if (duesIds.length === 0) {
+        const rawDuesIds: unknown[] = Array.isArray(body.duesIds) ? body.duesIds : [];
+        const trimmedIds = rawDuesIds.map((x) => String(x ?? '').trim()).filter(Boolean);
+        if (trimmedIds.length === 0) {
           return jsonResponse(400, { error: 'duesIds must be a non-empty array' });
         }
-        for (const duesId of duesIds) {
-          const rec = currentDoc?.dues[duesId];
+        if (trimmedIds.some((id) => !isSafeRecordKey(id))) {
+          return jsonResponse(400, { error: 'Invalid duesId in duesIds' });
+        }
+        // Deduplicate duesIds so duplicate IDs can never double-charge or orphan ledger entries
+        const uniqueDuesIds = [...new Set(trimmedIds)];
+        for (const duesId of uniqueDuesIds) {
+          const rec = getOwnEntry(currentDoc?.dues, duesId);
           if (!rec) continue;
           const games = rec.playerId ? clubCtx?.gamesPlayedByPlayer[rec.playerId] || 0 : 0;
           const summary = computePlayerDuesSummary(rec, games, currentDoc!.defaults);
@@ -317,69 +359,50 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         }
       }
 
-      // Prepare linked ledger entries first if settling stragglers into the active Open season
-      const linkedLedgerMap = new Map<string, { paymentId: string; ledgerId: string }>();
-      if (isClosedSeason && stragglerTargetSeason) {
-        const pendingEntries: LedgerEntry[] = [];
-        for (const s of specs) {
-          const rec = currentDoc?.dues[s.duesId];
-          if (!rec) continue;
-          const paymentId = crypto.randomUUID();
-          const ledgerId = crypto.randomUUID();
-          linkedLedgerMap.set(s.duesId, { paymentId, ledgerId });
-          pendingEntries.push({
-            id: ledgerId,
-            date,
-            type: 'credit',
-            category: 'late_dues_prior_season',
-            team: rec.teamHint || 'All Teams',
-            description: `Late dues settled (${season.name}) — ${rec.playerName}`,
-            counterparty: rec.playerName,
-            amountCents: s.amountCents,
-            method,
-            remarks: note || `Auto-posted from closed season ${season.name}`,
-            sourceClosedSeasonId: seasonId,
-            sourceDuesId: s.duesId,
-            sourcePaymentId: paymentId,
-            createdAt: now,
-            createdBy: actor,
-            updatedAt: now,
-            updatedBy: actor,
-            history: [
-              {
-                at: now,
-                by: actor,
-                action: 'created',
-                summary: `Auto-posted late cash payment ${formatCents(s.amountCents)} from closed season ${season.name}`,
-              },
-            ],
-          });
-        }
-
-        await updateSeasonFinanceDoc(
-          stragglerTargetSeason.id,
-          stragglerTargetSeason.name,
-          (targetDoc) => ({
-            ...targetDoc,
-            ledger: [...targetDoc.ledger, ...pendingEntries],
-          }),
-          inferPreviousSeasonId(seasons, stragglerTargetSeason.id)
-        );
-      }
-
       let recordedCount = 0;
+      let pendingLedgerEntries: LedgerEntry[] = [];
+      let committedPaymentIds: string[] = [];
+
       const saved = await updateSeasonFinanceDoc(
         seasonId,
         season.name,
         (doc) => {
+          // Enforce closed/open consistency inside CAS so concurrent close/unlock cannot cause cash drift
+          if (isClosedSeason && doc.status !== 'closed') {
+            throw new Error('Season was unlocked concurrently. Refresh and retry.');
+          }
+          if (!isClosedSeason && doc.status === 'closed') {
+            throw new Error(
+              'Season was closed concurrently. Refresh and retry to route payment to the active open season.'
+            );
+          }
+
+          recordedCount = 0;
+          pendingLedgerEntries = [];
+          committedPaymentIds = [];
+
           const nextDues = { ...doc.dues };
           for (const s of specs) {
-            const rec = nextDues[s.duesId];
-            if (!rec) continue;
-            const link = linkedLedgerMap.get(s.duesId);
+            const rec = getOwnEntry(nextDues, s.duesId);
+            if (!rec) {
+              if (action === 'record_payment') throw new Error('Player dues record not found');
+              continue;
+            }
+
+            let amountCents = s.amountCents;
+            if (action === 'bulk_mark_paid') {
+              const games = rec.playerId ? clubCtx?.gamesPlayedByPlayer[rec.playerId] || 0 : 0;
+              const liveSummary = computePlayerDuesSummary(rec, games, doc.defaults);
+              if (liveSummary.balanceDueCents <= 0) continue;
+              amountCents = liveSummary.balanceDueCents;
+            }
+
+            const paymentId = crypto.randomUUID();
+            const ledgerId = stragglerTargetSeason ? crypto.randomUUID() : undefined;
+
             const payment: DuesPayment = {
-              id: link?.paymentId || crypto.randomUUID(),
-              amountCents: s.amountCents,
+              id: paymentId,
+              amountCents,
               date,
               method,
               kind: s.kind,
@@ -388,12 +411,13 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
                 ? {
                     settledInSeasonId: stragglerTargetSeason.id,
                     settledInSeasonName: stragglerTargetSeason.name,
-                    linkedLedgerEntryId: link?.ledgerId,
+                    linkedLedgerEntryId: ledgerId,
                   }
                 : {}),
               createdAt: now,
               createdBy: actor,
             };
+
             nextDues[s.duesId] = {
               ...rec,
               payments: [...(rec.payments || []), payment],
@@ -406,17 +430,107 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
                   by: actor,
                   action: 'created',
                   summary: stragglerTargetSeason
-                    ? `Late payment ${formatCents(s.amountCents)} (${method}) settled in ${stragglerTargetSeason.name}`
-                    : `Recorded payment ${formatCents(s.amountCents)} (${method}) on ${date}`,
+                    ? `Late payment ${formatCents(amountCents)} (${method}) settled in ${stragglerTargetSeason.name}`
+                    : `Recorded payment ${formatCents(amountCents)} (${method}) on ${date}`,
                 },
               ],
             };
+
+            committedPaymentIds.push(paymentId);
+            if (stragglerTargetSeason && ledgerId) {
+              pendingLedgerEntries.push({
+                id: ledgerId,
+                date,
+                type: 'credit',
+                category: 'late_dues_prior_season',
+                team: rec.teamHint || 'All Teams',
+                description: `Late dues settled (${season.name}) — ${rec.playerName}`,
+                counterparty: rec.playerName,
+                amountCents,
+                method,
+                remarks: note || `Auto-posted from closed season ${season.name}`,
+                sourceClosedSeasonId: seasonId,
+                sourceDuesId: s.duesId,
+                sourcePaymentId: paymentId,
+                createdAt: now,
+                createdBy: actor,
+                updatedAt: now,
+                updatedBy: actor,
+                history: [
+                  {
+                    at: now,
+                    by: actor,
+                    action: 'created',
+                    summary: `Auto-posted late cash payment ${formatCents(amountCents)} from closed season ${season.name}`,
+                  },
+                ],
+              });
+            }
+
             recordedCount++;
           }
+
+          if (recordedCount === 0) {
+            throw new Error('None of the selected players have a remaining balance due');
+          }
+
           return { ...doc, dues: nextDues };
         },
         defaultPrev
       );
+
+      // Second phase for closed-season stragglers: write linked credits to open target season,
+      // with compensating rollback on seasonId if target season fails or was closed concurrently.
+      if (isClosedSeason && stragglerTargetSeason && pendingLedgerEntries.length > 0) {
+        const entriesToPost = [...pendingLedgerEntries];
+        const paymentIdSet = new Set(committedPaymentIds);
+        try {
+          await updateSeasonFinanceDoc(
+            stragglerTargetSeason.id,
+            stragglerTargetSeason.name,
+            (targetDoc) => {
+              if (targetDoc.status === 'closed') {
+                throw new Error(
+                  `Target active season "${targetDoc.seasonName}" is closed. Open a current season first.`
+                );
+              }
+              const existingIds = new Set(targetDoc.ledger.map((e) => e.id));
+              const fresh = entriesToPost.filter((e) => !existingIds.has(e.id));
+              return {
+                ...targetDoc,
+                ledger: [...targetDoc.ledger, ...fresh],
+              };
+            },
+            inferPreviousSeasonId(seasons, stragglerTargetSeason.id)
+          );
+        } catch (targetErr) {
+          try {
+            await updateSeasonFinanceDoc(
+              seasonId,
+              season.name,
+              (rollbackDoc) => {
+                const revertedDues = { ...rollbackDoc.dues };
+                for (const s of specs) {
+                  const r = getOwnEntry(revertedDues, s.duesId);
+                  if (!r) continue;
+                  const hadCommitted = r.payments.some((p) => paymentIdSet.has(p.id));
+                  if (!hadCommitted) continue;
+                  revertedDues[s.duesId] = {
+                    ...r,
+                    payments: r.payments.filter((p) => !paymentIdSet.has(p.id)),
+                    history: (r.history || []).slice(0, -1),
+                  };
+                }
+                return { ...rollbackDoc, dues: revertedDues };
+              },
+              defaultPrev
+            );
+          } catch (rbErr) {
+            console.error('Failed to roll back straggler dues payment after target ledger failure:', rbErr);
+          }
+          throw targetErr;
+        }
+      }
 
       await addAuditLog(
         actor,
@@ -440,14 +554,15 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       const duesId = String(body.duesId || '').trim();
       const paymentId = String(body.paymentId || '').trim();
       const reason = String(body.reason || '').trim();
-      if (!duesId || !paymentId || !reason) {
-        return jsonResponse(400, { error: 'duesId, paymentId, and reason are required' });
+      if (!isSafeRecordKey(duesId) || !paymentId || !reason) {
+        return jsonResponse(400, { error: 'Valid duesId, paymentId, and reason are required' });
       }
 
       // Pre-check: if this is a closed-season straggler payment whose receiving season is now ALSO closed,
-      // refuse voiding so we never mutate a locked successor season's ledger.
+      // refuse voiding before mutating anything.
       const preDoc = await loadSeasonFinanceDoc(seasonId, { strong: true });
-      const prePay = preDoc?.dues[duesId]?.payments.find((p) => p.id === paymentId);
+      const preRec = getOwnEntry(preDoc?.dues, duesId);
+      const prePay = preRec?.payments.find((p) => p.id === paymentId);
       if (prePay?.settledInSeasonId) {
         const targetDoc = await loadSeasonFinanceDoc(prePay.settledInSeasonId, { strong: true });
         if (targetDoc?.status === 'closed') {
@@ -458,11 +573,14 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       }
 
       let linkedToVoid: { seasonId: string; ledgerId: string } | null = null;
+      let prevPaymentSnapshot: DuesPayment | null = null;
       const saved = await updateSeasonFinanceDoc(
         seasonId,
         season.name,
         (doc) => {
-          const rec = doc.dues[duesId];
+          linkedToVoid = null;
+          prevPaymentSnapshot = null;
+          const rec = getOwnEntry(doc.dues, duesId);
           if (!rec) throw new Error('Player dues record not found');
           const payment = rec.payments.find((p) => p.id === paymentId);
           if (!payment) throw new Error('Payment not found');
@@ -470,6 +588,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
           if (doc.status === 'closed' && !payment.settledInSeasonId) {
             throw new Error('Cannot void a payment inside a closed season. Unlock the season first.');
           }
+          prevPaymentSnapshot = { ...payment };
           if (payment.settledInSeasonId && payment.linkedLedgerEntryId) {
             linkedToVoid = {
               seasonId: payment.settledInSeasonId,
@@ -507,35 +626,80 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         defaultPrev
       );
 
-      // If this was a closed-season straggler payment, also soft-void its linked credit in the active season
+      // If this was a closed-season straggler payment, also soft-void its linked credit in the receiving season
+      // (with in-CAS closed check, index fallback, and compensating rollback if Doc 2 fails).
       if (linkedToVoid) {
         const target = linkedToVoid as { seasonId: string; ledgerId: string };
-        const targetSeason = seasons.find((s) => s.id === target.seasonId);
-        if (targetSeason) {
-          await updateSeasonFinanceDoc(targetSeason.id, targetSeason.name, (tDoc) => ({
-            ...tDoc,
-            ledger: tDoc.ledger.map((e) =>
-              e.id === target.ledgerId && !e.voidedAt
-                ? {
-                    ...e,
-                    voidedAt: now,
-                    voidedBy: actor,
-                    voidReason: `Linked closed-season payment voided: ${reason}`,
-                    updatedAt: now,
-                    updatedBy: actor,
-                    history: [
-                      ...(e.history || []),
-                      {
-                        at: now,
-                        by: actor,
-                        action: 'voided',
-                        summary: `Auto-voided because source payment in ${season.name} was voided: ${reason}`,
+        const restoreSnap = prevPaymentSnapshot ? { ...(prevPaymentSnapshot as DuesPayment) } : null;
+        try {
+          const targetSeason = await resolveSeasonMeta(target.seasonId, seasons);
+          if (!targetSeason) {
+            throw new Error('Cannot void late payment: receiving season finance record not found.');
+          }
+          await updateSeasonFinanceDoc(
+            targetSeason.id,
+            targetSeason.name,
+            (tDoc) => {
+              if (tDoc.status === 'closed') {
+                throw new Error(
+                  `Cannot void late payment: receiving season "${tDoc.seasonName}" is closed. Unlock it first.`
+                );
+              }
+              return {
+                ...tDoc,
+                ledger: tDoc.ledger.map((e) =>
+                  e.id === target.ledgerId && !e.voidedAt
+                    ? {
+                        ...e,
+                        voidedAt: now,
+                        voidedBy: actor,
+                        voidReason: `Linked closed-season payment voided: ${reason}`,
+                        updatedAt: now,
+                        updatedBy: actor,
+                        history: [
+                          ...(e.history || []),
+                          {
+                            at: now,
+                            by: actor,
+                            action: 'voided',
+                            summary: `Auto-voided because source payment in ${season.name} was voided: ${reason}`,
+                          },
+                        ],
+                      }
+                    : e
+                ),
+              };
+            },
+            inferPreviousSeasonId(seasons, targetSeason.id)
+          );
+        } catch (doc2Err) {
+          if (restoreSnap) {
+            try {
+              await updateSeasonFinanceDoc(
+                seasonId,
+                season.name,
+                (rbDoc) => {
+                  const r = getOwnEntry(rbDoc.dues, duesId);
+                  if (!r) return rbDoc;
+                  return {
+                    ...rbDoc,
+                    dues: {
+                      ...rbDoc.dues,
+                      [duesId]: {
+                        ...r,
+                        payments: r.payments.map((p) => (p.id === paymentId ? restoreSnap : p)),
+                        history: (r.history || []).slice(0, -1),
                       },
-                    ],
-                  }
-                : e
-            ),
-          }));
+                    },
+                  };
+                },
+                defaultPrev
+              );
+            } catch (rbErr) {
+              console.error('Failed to roll back void_payment after target ledger void failure:', rbErr);
+            }
+          }
+          throw doc2Err;
         }
       }
 
@@ -549,6 +713,28 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     if (action === 'import_csv') {
       const rows = Array.isArray(body.rows) ? body.rows : [];
       if (rows.length === 0) return jsonResponse(400, { error: 'rows must be a non-empty array' });
+
+      for (const r of rows) {
+        if (!r || typeof r !== 'object') {
+          return jsonResponse(400, { error: 'Each CSV row must be an object' });
+        }
+        if (r.playerId !== undefined && r.playerId !== null && r.playerId !== '' && !isSafeRecordKey(String(r.playerId))) {
+          return jsonResponse(400, { error: 'Invalid playerId in CSV row' });
+        }
+        if (r.expectedFeeCents !== undefined && r.expectedFeeCents !== null && r.expectedFeeCents !== '') {
+          const expNum = Number(r.expectedFeeCents);
+          if (!Number.isFinite(expNum) || expNum < 0) {
+            return jsonResponse(400, { error: 'Invalid expectedFeeCents in CSV row' });
+          }
+        }
+        if (r.amountPaidCents !== undefined && r.amountPaidCents !== null && r.amountPaidCents !== '') {
+          const paidNum = Number(r.amountPaidCents);
+          if (!Number.isFinite(paidNum) || paidNum < 0) {
+            return jsonResponse(400, { error: 'Invalid amountPaidCents in CSV row' });
+          }
+        }
+      }
+
       const paymentDate = normalizeIsoDate(body.defaultDate, today);
 
       let importedCount = 0;
@@ -557,14 +743,40 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         season.name,
         (doc) => {
           if (doc.status === 'closed') throw new Error('Season is closed. Unlock before importing CSV.');
+          importedCount = 0;
           const nextDues = { ...doc.dues };
+          // Remember which playerIds already had active payments BEFORE this import batch so multiple
+          // partial-payment rows for the same player within one CSV import both get recorded cleanly.
+          const preExistingPaidIds = new Set(
+            Object.entries(doc.dues)
+              .filter(([k, rec]) => isSafeRecordKey(k) && (rec.payments || []).some((p) => !p.voidedAt))
+              .map(([k]) => k)
+          );
+          const batchAssignedIds = new Set<string>();
+
           for (const r of rows) {
             const playerName = String(r.playerName || r.rawName || '').trim();
             if (!playerName) continue;
             const playerId = r.playerId ? String(r.playerId).trim() : undefined;
-            const duesId =
-              playerId ||
-              `import-${playerName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+
+            let duesId: string;
+            if (playerId) {
+              duesId = playerId;
+            } else {
+              const base = `import-${buildUnlinkedDuesSlug(playerName)}`;
+              duesId = base;
+              let suffix = 2;
+              while (
+                batchAssignedIds.has(duesId) ||
+                (getOwnEntry(nextDues, duesId) &&
+                  getOwnEntry(nextDues, duesId)!.playerName.toLowerCase() !== playerName.toLowerCase())
+              ) {
+                duesId = `${base}-${suffix++}`;
+              }
+            }
+            const seenInThisBatch = batchAssignedIds.has(duesId);
+            batchAssignedIds.add(duesId);
+
             const tier = sanitizeTier(r.tier);
             const expectedFeeCents =
               tier === 'full_time' || tier === 'concession'
@@ -574,9 +786,9 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             const method = normalizePaymentMethod(r.method || 'zelle');
             const comments = typeof r.comments === 'string' ? r.comments.trim() || undefined : undefined;
 
-            const existing = nextDues[duesId];
+            const existing = getOwnEntry(nextDues, duesId);
             const payments = [...(existing?.payments || [])];
-            if (amountPaidCents > 0 && payments.filter((p) => !p.voidedAt).length === 0) {
+            if (amountPaidCents > 0 && !preExistingPaidIds.has(duesId)) {
               payments.push({
                 id: crypto.randomUUID(),
                 amountCents: amountPaidCents,
@@ -589,18 +801,23 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
               });
             }
 
+            const mergedNotes =
+              seenInThisBatch && existing?.notes && comments && existing.notes !== comments
+                ? `${existing.notes}; ${comments}`
+                : comments || existing?.notes;
+
             nextDues[duesId] = {
               id: duesId,
               playerId: playerId ?? existing?.playerId,
-              playerName,
+              playerName: seenInThisBatch && existing ? existing.playerName : playerName,
               teamHint: existing?.teamHint,
-              tier,
-              expectedFeeCents,
-              feeReason: comments || existing?.feeReason,
+              tier: seenInThisBatch && existing ? existing.tier : tier,
+              expectedFeeCents: seenInThisBatch && existing ? existing.expectedFeeCents : expectedFeeCents,
+              feeReason: seenInThisBatch && existing?.feeReason ? existing.feeReason : comments || existing?.feeReason,
               rolloverCreditCents: existing?.rolloverCreditCents || 0,
               ptGameAdjustment: existing?.ptGameAdjustment || 0,
               payments,
-              notes: comments || existing?.notes,
+              notes: mergedNotes,
               createdAt: existing?.createdAt || now,
               createdBy: existing?.createdBy || actor,
               updatedAt: now,
@@ -642,6 +859,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(400, { error: `Unknown action: ${String(action)}` });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Failed to save dues';
-    return jsonResponse(/closed|not found|already|required/i.test(msg) ? 400 : 500, { error: msg });
+    return jsonResponse(/closed|unlocked|not found|already|required|remaining balance|cannot/i.test(msg) ? 400 : 500, {
+      error: msg,
+    });
   }
 };

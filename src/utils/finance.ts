@@ -17,6 +17,7 @@ import {
   type AnnualCashTransactionRow,
   type BudgetLineItem,
   type CategorySummaryRow,
+  type CreditCategory,
   type DebitCategory,
   type DuesTier,
   type FinanceCategory,
@@ -80,8 +81,20 @@ export function centsToFixedDollars(cents: number): string {
   return (safe / 100).toFixed(2);
 }
 
+function isValidCalendarYmd(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 /**
- * Normalize a date string (YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY) to ISO YYYY-MM-DD if valid.
+ * Normalize a date string (YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY, MM/DD/YY) to ISO YYYY-MM-DD if valid.
+ * Validates real calendar day-of-month (rejecting e.g. 2026-02-31) and avoids local-TZ day drift.
  * Unambiguous slash dates (day > 12) always parse accurately regardless of `dateOrder`.
  * Ambiguous slash dates (both parts <= 12) follow `opts.dateOrder` (defaults to `'mdy'` US order;
  * `parseLedgerCsvPreview` auto-detects `'dmy'` across a CSV when any row contains `DD/MM/YYYY` with DD > 12).
@@ -93,12 +106,21 @@ export function normalizeIsoDate(
 ): string {
   const raw = String(input ?? '').trim();
   if (!raw) return fallback || '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw);
+
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (iso) {
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    return isValidCalendarYmd(y, m, d) ? raw : fallback || '';
+  }
+
+  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(raw);
   if (slash) {
     const a = Number(slash[1]);
     const b = Number(slash[2]);
-    const y = Number(slash[3]);
+    const rawYear = Number(slash[3]);
+    const y = slash[3].length === 2 ? 2000 + rawYear : rawYear;
     let month: number;
     let day: number;
     if (a > 12 && b <= 12) {
@@ -114,13 +136,26 @@ export function normalizeIsoDate(
       month = a;
       day = b;
     }
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+    if (isValidCalendarYmd(y, month, day)) {
       return `${String(y).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
+    return fallback || '';
   }
+
+  // Reject malformed numeric-only slash/dash strings so `new Date("2026-02-31")` cannot roll into March
+  if (/^[\d/\-.]+$/.test(raw)) {
+    return fallback || '';
+  }
+
   const parsed = new Date(raw);
   if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10);
+    const hasExplicitTz = /Z|[+-]\d{2}:?\d{2}$/i.test(raw);
+    const y = hasExplicitTz ? parsed.getUTCFullYear() : parsed.getFullYear();
+    const m = (hasExplicitTz ? parsed.getUTCMonth() : parsed.getMonth()) + 1;
+    const d = hasExplicitTz ? parsed.getUTCDate() : parsed.getDate();
+    if (isValidCalendarYmd(y, m, d)) {
+      return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
   }
   return fallback || '';
 }
@@ -869,7 +904,7 @@ export function normalizePaymentMethod(raw: unknown): PaymentMethod {
 
 export function normalizeFinanceCategory(raw: unknown, type: 'debit' | 'credit'): FinanceCategory {
   const s = String(raw ?? '').trim().toLowerCase();
-  if ((ALL_FINANCE_CATEGORIES as readonly string[]).includes(s)) return s as FinanceCategory;
+  if (isValidCategoryForType(s, type)) return s;
 
   if (type === 'credit') {
     if (/\bsponsor/.test(s)) return 'sponsorship';
@@ -1062,6 +1097,10 @@ export function parseDuesCsvPreview(
       warnings.push(
         `Row ${idx + 2} ("${rawName}"): matched ${match.candidateIds?.length || 2} players — please choose the right player manually.`
       );
+    } else if (match.player && rows.some((prev) => prev.matchedPlayerId === match.player!.id)) {
+      warnings.push(
+        `Row ${idx + 2} ("${rawName}"): another CSV row also matched ${match.player.firstName} ${match.player.lastName} — verify player mapping or multiple payments.`
+      );
     }
     rows.push({
       rowNumber: idx + 2,
@@ -1161,19 +1200,34 @@ export function parseLedgerCsvPreview(
     const trimmed = rawTeam.trim();
     if (!trimmed || /^all(\s+teams)?$/i.test(trimmed)) return 'All Teams';
     const norm = normalizeText(trimmed);
-    const hit = seasonTeams.find((t) => normalizeText(t) === norm || normalizeText(t).includes(norm));
-    return hit || trimmed;
+    const exact = seasonTeams.find((t) => normalizeText(t) === norm);
+    if (exact) return exact;
+    if (norm.length >= 3) {
+      const partial = seasonTeams.find((t) => normalizeText(t).includes(norm));
+      if (partial) return partial;
+    }
+    return trimmed;
   };
+
+  let sawNegativeUntypedAmount = false;
 
   parsed.data.forEach((raw, idx) => {
     const description = pick(raw, ['Description of Expense', 'Description', 'Item', 'Expense']);
-    const debitCents = parseDollarsToCents(pick(raw, ['Debit', 'Expense', 'Outflow'])) ?? 0;
-    const creditCents = parseDollarsToCents(pick(raw, ['Credit', 'Inflow'])) ?? 0;
+    const rawDebitCents = parseDollarsToCents(pick(raw, ['Debit', 'Expense', 'Outflow'])) ?? 0;
+    const rawCreditCents = parseDollarsToCents(pick(raw, ['Credit', 'Inflow'])) ?? 0;
+    const debitCents = Math.abs(rawDebitCents);
+    const creditCents = Math.abs(rawCreditCents);
     const flatAmountCents = parseDollarsToCents(pick(raw, ['Amount'])) ?? 0;
 
     let type: 'debit' | 'credit' = 'debit';
     let amountCents = 0;
-    if (creditCents > 0) {
+    if (creditCents > 0 && debitCents > 0) {
+      warnings.push(
+        `Row ${idx + 2} ("${description || 'Untitled'}"): both Credit (${formatCents(creditCents)}) and Debit (${formatCents(debitCents)}) columns had values; used Credit.`
+      );
+      type = 'credit';
+      amountCents = creditCents;
+    } else if (creditCents > 0) {
       type = 'credit';
       amountCents = creditCents;
     } else if (debitCents > 0) {
@@ -1181,7 +1235,15 @@ export function parseLedgerCsvPreview(
       amountCents = debitCents;
     } else if (flatAmountCents !== 0) {
       const typeRaw = pick(raw, ['Type']).toLowerCase();
-      type = typeRaw === 'credit' || flatAmountCents < 0 ? 'credit' : 'debit';
+      if (/^(credit|inflow|income|receipt|deposit)s?$/.test(typeRaw)) {
+        type = 'credit';
+      } else if (/^(debit|expense|outflow|payment|withdrawal)s?$/.test(typeRaw)) {
+        type = 'debit';
+      } else {
+        // Without an explicit Type column, single-column Amount values (including negative bank outflows like -50.00) default to debit
+        type = 'debit';
+        if (flatAmountCents < 0) sawNegativeUntypedAmount = true;
+      }
       amountCents = Math.abs(flatAmountCents);
     }
 
@@ -1226,6 +1288,12 @@ export function parseLedgerCsvPreview(
     });
   });
 
+  if (sawNegativeUntypedAmount) {
+    warnings.push(
+      'Negative Amount row(s) without a Type column were treated as Debits (outflows). You can change Type per row below if any row is an inflow.'
+    );
+  }
+
   if (parsed.errors.length > 0) {
     warnings.push(...parsed.errors.map((e) => `Row ${(e.row ?? 0) + 1}: ${e.message}`));
   }
@@ -1234,8 +1302,40 @@ export function parseLedgerCsvPreview(
 }
 
 // ============================================================================
-// CSV Exporters
+// CSV Exporters & Formula Injection Sanitization
 // ============================================================================
+
+/**
+ * Mitigate Spreadsheet Formula Injection (CWE-1236) on text cells while keeping
+ * pure numeric dollar strings (including negative values like "-125.00") numeric.
+ */
+export function sanitizeCsvCell<T extends string | number>(val: T): T {
+  if (typeof val !== 'string' || !val) return val;
+  if (/^-?\d+(\.\d+)?$/.test(val)) return val;
+  if (/^[=+\-@\t\r]/.test(val)) {
+    return `'${val}` as T;
+  }
+  return val;
+}
+
+function sanitizeCsvRows<T extends Record<string, string | number>>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const out: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = sanitizeCsvCell(v);
+    }
+    return out as T;
+  });
+}
+
+/** Generate a clean slug for unlinked player dues IDs, avoiding empty/hyphen-only collisions. */
+export function buildUnlinkedDuesSlug(playerName: string): string {
+  const cleaned = playerName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || Math.random().toString(36).slice(2, 10);
+}
 
 /** True if setting `seasonId.previousSeasonId = candidatePrevId` creates a direct or indirect cycle. */
 export function wouldCreateSeasonCycle(
@@ -1291,7 +1391,7 @@ export function exportLedgerToCsv(doc: SeasonFinanceDoc, openingBalanceCents: nu
       Remarks: e.remarks || '',
     };
   });
-  return Papa.unparse(rows);
+  return Papa.unparse(sanitizeCsvRows(rows));
 }
 
 export function exportDuesToCsv(
@@ -1319,7 +1419,7 @@ export function exportDuesToCsv(
       Comments: d.feeReason || d.notes || '',
     };
   });
-  return Papa.unparse(rows);
+  return Papa.unparse(sanitizeCsvRows(rows));
 }
 
 export function exportSeasonStatementCsv(
@@ -1346,7 +1446,7 @@ export function exportSeasonStatementCsv(
     });
   }
 
-  return Papa.unparse(rows);
+  return Papa.unparse(sanitizeCsvRows(rows));
 }
 
 export function exportAnnual501c3Csv(report: AnnualCashReport): string {
@@ -1364,7 +1464,7 @@ export function exportAnnual501c3Csv(report: AnnualCashReport): string {
     Outflow: t.type === 'debit' ? centsToFixedDollars(t.amountCents) : '',
     Notes: t.notes,
   }));
-  return Papa.unparse(rows);
+  return Papa.unparse(sanitizeCsvRows(rows));
 }
 
 /** Validate a debit category string safely. */
@@ -1378,6 +1478,14 @@ export function isValidFinanceCategory(cat: string): cat is FinanceCategory {
 }
 
 /** Validate a credit category string safely. */
-export function isValidCreditCategory(cat: string): cat is FinanceCategory {
+export function isValidCreditCategory(cat: string): cat is CreditCategory {
   return (CREDIT_CATEGORIES as readonly string[]).includes(cat);
+}
+
+/** Validate that a category belongs to the matching ledger direction ('credit' vs 'debit'). */
+export function isValidCategoryForType(
+  cat: string,
+  type: 'debit' | 'credit'
+): cat is FinanceCategory {
+  return type === 'credit' ? isValidCreditCategory(cat) : isValidDebitCategory(cat);
 }

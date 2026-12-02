@@ -15,12 +15,17 @@ import {
   exportAnnual501c3Csv,
   exportDuesToCsv,
   exportLedgerToCsv,
+  exportSeasonStatementCsv,
   formatCents,
+  isValidCategoryForType,
+  isValidCreditCategory,
+  normalizeFinanceCategory,
   normalizeIsoDate,
   parseDollarsToCents,
   parseDuesCsvPreview,
   parseLedgerCsvPreview,
   resolveOpeningBalance,
+  sanitizeCsvCell,
 } from '../../src/utils/finance';
 
 // Mock Netlify Blobs for canAccessFinance() checks
@@ -619,6 +624,105 @@ describe('CSV import preview parsers & exporters', () => {
     expect(exportLedgerToCsv(doc, 0)).toBe('');
     expect(exportDuesToCsv(doc, {})).toBe('');
   });
+
+  it('rejects impossible calendar dates in normalizeIsoDate and supports 2-digit slash years', () => {
+    expect(normalizeIsoDate('2026-02-31', '2026-01-01')).toBe('2026-01-01');
+    expect(normalizeIsoDate('02/31/2026', '2026-01-01')).toBe('2026-01-01');
+    expect(normalizeIsoDate('2024-02-29', '2026-01-01')).toBe('2024-02-29'); // leap year valid
+    expect(normalizeIsoDate('2026-02-29', '2026-01-01')).toBe('2026-01-01'); // non-leap invalid
+    expect(normalizeIsoDate('26/10/26', '2026-01-01')).toBe('2026-10-26');
+    expect(normalizeIsoDate('Oct 26, 2026', '2026-01-01')).toBe('2026-10-26');
+  });
+
+  it('treats negative Amount rows as debits unless Type=Credit, warns on dual Debit+Credit, and avoids 1-char team false positives', () => {
+    const bankCsv = [
+      'Date,Description,Type,Team,Amount',
+      '2026-10-01,Ground rental,,t,-150.00',
+      '2026-10-02,Balls purchase,Debit,Tigers,-85.50',
+      '2026-10-03,Sponsor check,Credit,All Teams,500.00',
+      '2026-10-04,Sponsor adjustment,Credit,Bulls,-100.00',
+    ].join('\n');
+    const parsed = parseLedgerCsvPreview(bankCsv, ['Tigers', 'Bulls'], '2026-10-01');
+    expect(parsed.rows).toHaveLength(4);
+    expect(parsed.rows[0]).toMatchObject({ type: 'debit', amountCents: 15000, team: 't' });
+    expect(parsed.rows[1]).toMatchObject({ type: 'debit', amountCents: 8550, team: 'Tigers' });
+    expect(parsed.rows[2]).toMatchObject({ type: 'credit', amountCents: 50000, category: 'sponsorship' });
+    expect(parsed.rows[3]).toMatchObject({ type: 'credit', amountCents: 10000, category: 'sponsorship' });
+    expect(parsed.warnings.some((w) => w.includes('Negative Amount'))).toBe(true);
+
+    const dualCsv = 'Date,Description,Debit,Credit\n2026-10-05,Ambiguous row,$40.00,$90.00';
+    const dualParsed = parseLedgerCsvPreview(dualCsv, [], '2026-10-01');
+    expect(dualParsed.rows[0]).toMatchObject({ type: 'credit', amountCents: 9000 });
+    expect(dualParsed.warnings.some((w) => w.includes('both Credit'))).toBe(true);
+  });
+
+  it('sanitizes CSV formula injection across all 4 exporters while preserving negative numbers', () => {
+    expect(sanitizeCsvCell('=SUM(A1:A5)')).toBe("'=SUM(A1:A5)");
+    expect(sanitizeCsvCell('+cmd|calc')).toBe("'+cmd|calc");
+    expect(sanitizeCsvCell('-1+1')).toBe("'-1+1");
+    expect(sanitizeCsvCell('@IMPORTXML()')).toBe("'@IMPORTXML()");
+    expect(sanitizeCsvCell('-125.00')).toBe('-125.00');
+    expect(sanitizeCsvCell('250.00')).toBe('250.00');
+
+    const doc = createEmptySeasonFinanceDoc('s-csv', '=EvilSeason', { openingBalanceOverrideCents: -12500 });
+    doc.dues['p1'] = {
+      id: 'p1',
+      playerName: '=HYPERLINK("http://evil")',
+      tier: 'full_time',
+      expectedFeeCents: 25000,
+      rolloverCreditCents: 0,
+      ptGameAdjustment: 0,
+      notes: '@evil-note',
+      payments: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      createdBy: 'admin',
+      updatedAt: '2026-01-01T00:00:00Z',
+      updatedBy: 'admin',
+      history: [],
+    };
+    doc.ledger.push({
+      id: 'l1',
+      date: '2026-02-01',
+      type: 'debit',
+      category: 'balls',
+      team: '+EvilTeam',
+      description: '=1+1',
+      counterparty: '-cmd|calc',
+      amountCents: 5000,
+      method: 'zelle',
+      remarks: '\t=evil',
+      createdAt: '2026-02-01T00:00:00Z',
+      createdBy: 'admin',
+      updatedAt: '2026-02-01T00:00:00Z',
+      updatedBy: 'admin',
+      history: [],
+    });
+
+    const ledgerCsv = exportLedgerToCsv(doc, -12500);
+    expect(ledgerCsv).toContain("'=1+1");
+    expect(ledgerCsv).toContain("'+EvilTeam");
+    expect(ledgerCsv).toContain("'-cmd|calc");
+    expect(ledgerCsv).toContain(',-175.00,'); // Running BofA balance (-125 - 50 = -175.00) stays numeric!
+
+    const duesCsv = exportDuesToCsv(doc, {});
+    expect(duesCsv).toContain("'=HYPERLINK");
+    expect(duesCsv).toContain("'@evil-note");
+
+    const overview = computeSeasonOverview(doc, { 's-csv': doc }, ['Tigers']);
+    const stmtCsv = exportSeasonStatementCsv(doc, overview);
+    expect(stmtCsv).toContain("'=EvilSeason");
+    expect(stmtCsv).toContain(',-125.00,');
+
+    const annual = buildAnnualCashReport([doc], 2026);
+    const annualCsv = exportAnnual501c3Csv(annual);
+    expect(annualCsv).toContain("'=1+1");
+    expect(annualCsv).toContain("'=EvilSeason");
+
+    expect(isValidCreditCategory('sponsorship')).toBe(true);
+    expect(isValidCreditCategory('ground_fees')).toBe(false);
+    expect(isValidCategoryForType('ground_fees', 'credit')).toBe(false);
+    expect(normalizeFinanceCategory('ground_fees', 'credit')).toBe('other_credit');
+  });
 });
 
 describe('canAccessFinance role gate', () => {
@@ -630,6 +734,7 @@ describe('canAccessFinance role gate', () => {
       { id: 'tr', role_auth: 'admin', registrationStatus: 'approved', clubRoles: ['treasurer', 'bod'] },
       { id: 'gen', role_auth: 'admin', registrationStatus: 'approved', clubRoles: ['social_media'] },
       { id: 'susp', role_auth: 'admin', registrationStatus: 'suspended', clubRoles: ['treasurer'] },
+      { id: 'del', role_auth: 'super_admin', registrationStatus: 'approved', accountDeletedAt: '2026-01-01T00:00:00Z', clubRoles: ['treasurer'] },
     ];
   });
 
@@ -639,10 +744,11 @@ describe('canAccessFinance role gate', () => {
     expect(blobReadCount).toBe(0);
   });
 
-  it('allows super_admin and active admin with treasurer club role; rejects general or suspended admins', async () => {
+  it('allows super_admin and active admin with treasurer club role; rejects general, suspended, or deleted admins', async () => {
     expect(await canAccessFinance({ userId: 'sa', email: 'sa@x.com', role: 'super_admin' })).toBe(true);
     expect(await canAccessFinance({ userId: 'tr', email: 'tr@x.com', role: 'admin' })).toBe(true);
     expect(await canAccessFinance({ userId: 'gen', email: 'gen@x.com', role: 'admin' })).toBe(false);
     expect(await canAccessFinance({ userId: 'susp', email: 'susp@x.com', role: 'admin' })).toBe(false);
+    expect(await canAccessFinance({ userId: 'del', email: 'del@x.com', role: 'super_admin' })).toBe(false);
   });
 });

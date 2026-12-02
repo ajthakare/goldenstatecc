@@ -1,10 +1,11 @@
 import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import type { LedgerEntry } from '../../src/types/finance';
+import type { FinanceCategory, LedgerEntry } from '../../src/types/finance';
 import { addAuditLog } from '../../src/utils/auditLog';
 import {
   computePlayerDuesSummary,
   formatCents,
+  isValidCategoryForType,
   isValidFinanceCategory,
   normalizeFinanceCategory,
   normalizeIsoDate,
@@ -12,13 +13,52 @@ import {
 } from '../../src/utils/finance';
 import { canAccessFinance } from './_admin-auth';
 import {
+  getOwnEntry,
   inferPreviousSeasonId,
   jsonResponse,
   loadSeasonClubContext,
   loadSeasonFinanceDoc,
   loadSeasonsList,
+  parseJsonBody,
+  resolveSeasonMeta,
   updateSeasonFinanceDoc,
 } from './_finance';
+
+function parseOptionalPositiveNumber(raw: unknown, fieldName: string): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`Invalid ${fieldName}: must be a finite positive number`);
+  }
+  return n;
+}
+
+function parseOptionalNonNegativeCents(raw: unknown, fieldName: string): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Invalid ${fieldName}: must be a finite non-negative integer`);
+  }
+  return Math.round(n);
+}
+
+function resolveValidatedCategory(
+  rawCategory: unknown,
+  fallbackText: string,
+  type: 'debit' | 'credit'
+): FinanceCategory {
+  const catStr = String(rawCategory ?? '').trim();
+  if (catStr) {
+    if (isValidCategoryForType(catStr, type)) {
+      return catStr;
+    }
+    if (isValidFinanceCategory(catStr)) {
+      throw new Error(`Invalid category "${catStr}" for a ${type} ledger entry`);
+    }
+    return normalizeFinanceCategory(catStr, type);
+  }
+  return normalizeFinanceCategory(fallbackText, type);
+}
 
 /**
  * Manage Season Ledger entries (Credits & Debits, Umpiring Settlement via settledSourceKeys,
@@ -36,8 +76,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(403, { error: 'Forbidden: Finance access required' });
   }
 
+  const body = parseJsonBody(event.body);
+  if (!body) {
+    return jsonResponse(400, { error: 'Invalid JSON request body' });
+  }
+
   try {
-    const body = JSON.parse(event.body || '{}');
     const { seasonId, action } = body;
     if (!seasonId || typeof seasonId !== 'string') {
       return jsonResponse(400, { error: 'seasonId is required' });
@@ -63,21 +107,14 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         return jsonResponse(400, { error: 'description and positive amountCents are required' });
       }
 
-      const category = isValidFinanceCategory(String(body.category || ''))
-        ? body.category
-        : normalizeFinanceCategory(body.category || description, type);
+      const category = resolveValidatedCategory(body.category, description, type);
       const date = normalizeIsoDate(body.date, today);
       const team = String(body.team || 'All Teams').trim() || 'All Teams';
       const method = normalizePaymentMethod(body.method || 'zelle');
-      const qtyNum = body.qty !== null && body.qty !== undefined && body.qty !== '' ? Number(body.qty) : null;
-      const qty = qtyNum !== null && Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : null;
-      const unitNum =
-        body.unitPriceCents !== null && body.unitPriceCents !== undefined && body.unitPriceCents !== ''
-          ? Math.round(Number(body.unitPriceCents))
-          : null;
-      const unitPriceCents = unitNum !== null && Number.isFinite(unitNum) && unitNum >= 0 ? unitNum : null;
+      const qty = parseOptionalPositiveNumber(body.qty, 'qty');
+      const unitPriceCents = parseOptionalNonNegativeCents(body.unitPriceCents, 'unitPriceCents');
       const settledSourceKeys: string[] | undefined = Array.isArray(body.settledSourceKeys)
-        ? [...new Set<string>(body.settledSourceKeys.map((k: unknown) => String(k).trim()).filter(Boolean))]
+        ? [...new Set<string>(body.settledSourceKeys.map((k: unknown) => String(k ?? '').trim()).filter(Boolean))]
         : undefined;
 
       const entry: LedgerEntry = {
@@ -158,7 +195,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             );
           }
 
-          const type: 'debit' | 'credit' = body.type === 'credit' ? 'credit' : body.type === 'debit' ? 'debit' : prev.type;
+          const type: 'debit' | 'credit' =
+            body.type === 'credit' ? 'credit' : body.type === 'debit' ? 'debit' : prev.type;
           const amountCents =
             body.amountCents !== undefined ? Math.round(Number(body.amountCents)) : prev.amountCents;
           const description =
@@ -167,26 +205,30 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             throw new Error('Valid description and positive amountCents are required');
           }
 
-          const category =
-            body.category !== undefined && isValidFinanceCategory(String(body.category))
-              ? body.category
-              : prev.category;
+          let category: FinanceCategory;
+          if (body.category !== undefined) {
+            const rawCat = String(body.category).trim();
+            if (!isValidCategoryForType(rawCat, type)) {
+              throw new Error(`Invalid category "${rawCat}" for a ${type} ledger entry`);
+            }
+            category = rawCat;
+          } else {
+            if (!isValidCategoryForType(prev.category, type)) {
+              throw new Error(
+                `Existing category "${prev.category}" is not valid for a ${type} entry; specify a matching ${type} category`
+              );
+            }
+            category = prev.category;
+          }
+
           const date = body.date !== undefined ? normalizeIsoDate(body.date, prev.date) : prev.date;
           const team = body.team !== undefined ? String(body.team).trim() || 'All Teams' : prev.team;
           const method = body.method !== undefined ? normalizePaymentMethod(body.method) : prev.method;
           const qty =
-            body.qty !== undefined
-              ? body.qty === null || body.qty === ''
-                ? null
-                : Number(body.qty) > 0
-                  ? Number(body.qty)
-                  : null
-              : prev.qty;
+            body.qty !== undefined ? parseOptionalPositiveNumber(body.qty, 'qty') : prev.qty;
           const unitPriceCents =
             body.unitPriceCents !== undefined
-              ? body.unitPriceCents === null || body.unitPriceCents === ''
-                ? null
-                : Math.round(Number(body.unitPriceCents))
+              ? parseOptionalNonNegativeCents(body.unitPriceCents, 'unitPriceCents')
               : prev.unitPriceCents;
 
           const updated: LedgerEntry = {
@@ -256,43 +298,43 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         return jsonResponse(400, { error: 'A void reason is required' });
       }
 
-      // Pre-check on restore: if this is an auto-posted late-dues credit from a closed season,
-      // refuse restoring when the linked player has since paid (or no longer owes this amount)
-      // so restoring an older voided credit can never double-count cash or over-credit dues.
-      if (action === 'restore') {
-        const preDoc = await loadSeasonFinanceDoc(seasonId, { strong: true });
-        const preEntry = preDoc?.ledger.find((e) => e.id === entryId);
-        if (
-          preEntry?.voidedAt &&
-          preEntry.sourceClosedSeasonId &&
-          preEntry.sourceDuesId &&
-          preEntry.sourcePaymentId
-        ) {
-          const sourceDoc = await loadSeasonFinanceDoc(preEntry.sourceClosedSeasonId, { strong: true });
-          const sourceRec = sourceDoc?.dues[preEntry.sourceDuesId];
-          const sourcePay = sourceRec?.payments.find((p) => p.id === preEntry.sourcePaymentId);
-          if (!sourceDoc || !sourceRec || !sourcePay) {
-            return jsonResponse(400, {
-              error: 'Cannot restore late-dues credit: linked source dues record no longer exists.',
-            });
-          }
-          if (!sourcePay.voidedAt) {
-            return jsonResponse(400, {
-              error: 'Cannot restore late-dues credit: linked source payment is already active.',
-            });
-          }
-          const games =
-            sourceRec.tier === 'part_time' && sourceRec.playerId
-              ? (await loadSeasonClubContext(preEntry.sourceClosedSeasonId)).gamesPlayedByPlayer[
-                  sourceRec.playerId
-                ] || 0
-              : 0;
-          const summary = computePlayerDuesSummary(sourceRec, games, sourceDoc.defaults);
-          if (summary.balanceDueCents < preEntry.amountCents) {
-            return jsonResponse(400, {
-              error: `Cannot restore late-dues credit (${formatCents(preEntry.amountCents)}): ${sourceRec.playerName} only has ${formatCents(summary.balanceDueCents)} remaining due in ${sourceDoc.seasonName} (another payment already covers this balance).`,
-            });
-          }
+      // Pre-load source season club context if restoring an auto-posted late-dues credit so we can
+      // re-verify balanceDueCents atomically INSIDE sourceSeason's CAS updater (eliminating TOCTOU).
+      const preDoc = await loadSeasonFinanceDoc(seasonId, { strong: true });
+      const preEntry = preDoc?.ledger.find((e) => e.id === entryId);
+      let sourceClubCtx: Awaited<ReturnType<typeof loadSeasonClubContext>> | null = null;
+      if (
+        action === 'restore' &&
+        preEntry?.voidedAt &&
+        preEntry.sourceClosedSeasonId &&
+        preEntry.sourceDuesId &&
+        preEntry.sourcePaymentId
+      ) {
+        const sourceDoc = await loadSeasonFinanceDoc(preEntry.sourceClosedSeasonId, { strong: true });
+        const sourceRec = getOwnEntry(sourceDoc?.dues, preEntry.sourceDuesId);
+        const sourcePay = sourceRec?.payments.find((p) => p.id === preEntry.sourcePaymentId);
+        if (!sourceDoc || !sourceRec || !sourcePay) {
+          return jsonResponse(400, {
+            error: 'Cannot restore late-dues credit: linked source dues record no longer exists.',
+          });
+        }
+        if (!sourcePay.voidedAt) {
+          return jsonResponse(400, {
+            error: 'Cannot restore late-dues credit: linked source payment is already active.',
+          });
+        }
+        if (sourceRec.tier === 'part_time' && sourceRec.playerId) {
+          sourceClubCtx = await loadSeasonClubContext(preEntry.sourceClosedSeasonId);
+        }
+        const games =
+          sourceRec.tier === 'part_time' && sourceRec.playerId
+            ? sourceClubCtx?.gamesPlayedByPlayer[sourceRec.playerId] || 0
+            : 0;
+        const summary = computePlayerDuesSummary(sourceRec, games, sourceDoc.defaults);
+        if (summary.balanceDueCents < preEntry.amountCents) {
+          return jsonResponse(400, {
+            error: `Cannot restore late-dues credit (${formatCents(preEntry.amountCents)}): ${sourceRec.playerName} only has ${formatCents(summary.balanceDueCents)} remaining due in ${sourceDoc.seasonName} (another payment already covers this balance).`,
+          });
         }
       }
 
@@ -302,11 +344,14 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         paymentId: string;
         amountCents: number;
       } | null = null;
+      let prevEntrySnapshot: LedgerEntry | null = null;
 
       const saved = await updateSeasonFinanceDoc(
         seasonId,
         season.name,
         (doc) => {
+          linkedLateDues = null;
+          prevEntrySnapshot = null;
           if (doc.status === 'closed') throw new Error('Season is closed. Unlock before modifying ledger entries.');
           const idx = doc.ledger.findIndex((e) => e.id === entryId);
           if (idx === -1) throw new Error('Ledger entry not found');
@@ -335,6 +380,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             }
           }
 
+          prevEntrySnapshot = { ...prev, history: [...(prev.history || [])] };
+
           if (prev.sourceClosedSeasonId && prev.sourceDuesId && prev.sourcePaymentId) {
             linkedLateDues = {
               seasonId: prev.sourceClosedSeasonId,
@@ -342,8 +389,6 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
               paymentId: prev.sourcePaymentId,
               amountCents: prev.amountCents,
             };
-          } else {
-            linkedLateDues = null;
           }
 
           const nextEntry: LedgerEntry =
@@ -390,7 +435,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         defaultPrev
       );
 
-      // Keep closed-season straggler DuesPayment in sync when its auto-posted ledger credit is voided/restored
+      // Keep closed-season straggler DuesPayment in sync when its auto-posted ledger credit is voided/restored,
+      // with in-CAS balance re-check on restore, index fallback, and compensating rollback on Doc 1 if Doc 2 fails.
       if (linkedLateDues) {
         const link = linkedLateDues as {
           seasonId: string;
@@ -398,18 +444,41 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
           paymentId: string;
           amountCents: number;
         };
-        const sourceSeason = seasons.find((s) => s.id === link.seasonId);
-        if (sourceSeason) {
+        const restoreEntrySnap = prevEntrySnapshot ? { ...(prevEntrySnapshot as LedgerEntry) } : null;
+        if (action === 'restore' && !sourceClubCtx) {
+          sourceClubCtx = await loadSeasonClubContext(link.seasonId);
+        }
+
+        try {
+          const sourceSeason = await resolveSeasonMeta(link.seasonId, seasons);
+          if (!sourceSeason) {
+            throw new Error('Cannot sync late-dues entry: linked source season finance record no longer exists.');
+          }
           await updateSeasonFinanceDoc(
             sourceSeason.id,
             sourceSeason.name,
             (sDoc) => {
-              const rec = sDoc.dues[link.duesId];
-              if (!rec) return sDoc;
-              const pay = rec.payments.find((p) => p.id === link.paymentId);
-              if (!pay) return sDoc;
+              const rec = getOwnEntry(sDoc.dues, link.duesId);
+              const pay = rec?.payments.find((p) => p.id === link.paymentId);
+              if (!rec || !pay) {
+                throw new Error('Cannot sync late-dues entry: linked source dues payment no longer exists.');
+              }
               if (action === 'void' && pay.voidedAt) return sDoc;
-              if (action === 'restore' && !pay.voidedAt) return sDoc;
+              if (action === 'restore') {
+                if (!pay.voidedAt) {
+                  throw new Error('Cannot restore late-dues credit: linked source payment is already active.');
+                }
+                const games =
+                  rec.tier === 'part_time' && rec.playerId
+                    ? sourceClubCtx?.gamesPlayedByPlayer[rec.playerId] || 0
+                    : 0;
+                const liveSummary = computePlayerDuesSummary(rec, games, sDoc.defaults);
+                if (liveSummary.balanceDueCents < link.amountCents) {
+                  throw new Error(
+                    `Cannot restore late-dues credit (${formatCents(link.amountCents)}): ${rec.playerName} only has ${formatCents(liveSummary.balanceDueCents)} remaining due in ${sDoc.seasonName}.`
+                  );
+                }
+              }
 
               const nextPayments = rec.payments.map((p) => {
                 if (p.id !== link.paymentId) return p;
@@ -452,6 +521,23 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             },
             inferPreviousSeasonId(seasons, sourceSeason.id)
           );
+        } catch (doc2Err) {
+          if (restoreEntrySnap) {
+            try {
+              await updateSeasonFinanceDoc(
+                seasonId,
+                season.name,
+                (rbDoc) => ({
+                  ...rbDoc,
+                  ledger: rbDoc.ledger.map((e) => (e.id === entryId ? restoreEntrySnap : e)),
+                }),
+                defaultPrev
+              );
+            } catch (rbErr) {
+              console.error('Failed to roll back ledger void/restore after source season sync failure:', rbErr);
+            }
+          }
+          throw doc2Err;
         }
       }
 
@@ -468,13 +554,21 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
 
       const createdEntries: LedgerEntry[] = [];
       for (const r of rows) {
+        if (!r || typeof r !== 'object') {
+          return jsonResponse(400, { error: 'Each CSV row must be an object' });
+        }
         const type: 'debit' | 'credit' = r.type === 'credit' ? 'credit' : 'debit';
-        const amountCents = Math.round(Number(r.amountCents) || 0);
+        const rawAmount = Number(r.amountCents ?? 0);
+        if (!Number.isFinite(rawAmount) || rawAmount < 0) {
+          return jsonResponse(400, { error: 'Invalid amountCents in CSV row' });
+        }
+        const amountCents = Math.round(rawAmount);
         const description = String(r.description || '').trim();
         if (!description || amountCents <= 0) continue;
-        const category = isValidFinanceCategory(String(r.category || ''))
-          ? r.category
-          : normalizeFinanceCategory(r.category || description, type);
+
+        const category = resolveValidatedCategory(r.category, description, type);
+        const qty = parseOptionalPositiveNumber(r.qty, 'qty');
+        const unitPriceCents = parseOptionalNonNegativeCents(r.unitPriceCents, 'unitPriceCents');
 
         createdEntries.push({
           id: crypto.randomUUID(),
@@ -484,8 +578,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
           team: String(r.team || 'All Teams').trim() || 'All Teams',
           description,
           counterparty: typeof r.counterparty === 'string' && r.counterparty.trim() ? r.counterparty.trim() : undefined,
-          qty: r.qty != null && Number(r.qty) > 0 ? Number(r.qty) : null,
-          unitPriceCents: r.unitPriceCents != null && Number(r.unitPriceCents) >= 0 ? Math.round(Number(r.unitPriceCents)) : null,
+          qty,
+          unitPriceCents,
           amountCents,
           method: normalizePaymentMethod(r.method || 'zelle'),
           projectTag: typeof r.projectTag === 'string' && r.projectTag.trim() ? r.projectTag.trim() : undefined,
@@ -538,6 +632,9 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(400, { error: `Unknown action: ${String(action)}` });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Failed to save ledger entry';
-    return jsonResponse(/closed|not found|not voided|cannot be edited|already|required|valid/i.test(msg) ? 400 : 500, { error: msg });
+    return jsonResponse(
+      /closed|not found|not voided|cannot|already|required|valid|invalid/i.test(msg) ? 400 : 500,
+      { error: msg }
+    );
   }
 };

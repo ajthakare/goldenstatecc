@@ -755,14 +755,29 @@ describe('Finance V1 & Club Roles Netlify Handlers (End-to-End)', () => {
     expect(memberInject.status).toBe(200);
     expect(memberInject.json.data.clubRoles).toBeUndefined();
 
-    // 4. auth-check returns canAccessFinance: false for a suspended admin holding treasurer role
+    // 4. auth-check rejects suspended admin with 401 (blocking SSR admin shells) and caps effective role_auth to token role
     const suspCheck = await callHandler(authCheck, {
       method: 'GET',
       headers: cookie('u-susp-treas', 'susptreas@gscc.org', 'admin'),
     });
-    expect(suspCheck.status).toBe(200);
-    expect(suspCheck.json.user.canAccessFinance).toBe(false);
-    expect(suspCheck.json.user.isTreasurer).toBe(false);
+    expect(suspCheck.status).toBe(401);
+    expect(suspCheck.json.authenticated).toBe(false);
+
+    // If u-super holds an older 'admin' session token, auth-check returns effective role_auth = 'admin', not 'super_admin'
+    const cappedRoleCheck = await callHandler(authCheck, {
+      method: 'GET',
+      headers: cookie('u-super', 'super@gscc.org', 'admin'),
+    });
+    expect(cappedRoleCheck.status).toBe(200);
+    expect(cappedRoleCheck.json.user.role_auth).toBe('admin');
+
+    // Plain admin cannot call admin-users-update-club-roles (403)
+    const plainClubRoles = await callHandler(updateClubRoles, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: { username: 'captain@gscc.org', clubRoles: ['treasurer'] },
+    });
+    expect(plainClubRoles.status).toBe(403);
 
     // 5. Bogus previousSeasonId on update_chain is rejected with 400
     const badPrev = await callHandler(seasonConfig, {
@@ -771,5 +786,388 @@ describe('Finance V1 & Club Roles Netlify Handlers (End-to-End)', () => {
       body: { seasonId: 'winter-26', action: 'update_chain', previousSeasonId: 'nonexistent-season' },
     });
     expect(badPrev.status).toBe(400);
+  });
+
+  it('deduplicates bulk_mark_paid IDs, disambiguates unlinked guest slugs, accumulates multi-row CSV partial payments, and prunes orphaned per_team budget keys on clone', async () => {
+    // 1. Add two unlinked guests with the exact same name -> disambiguated IDs (no overwrite!)
+    const g1 = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'upsert_dues', playerName: 'Alex Kumar', tier: 'full_time', expectedFeeCents: 25000 },
+    });
+    const g2 = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'upsert_dues', playerName: 'Alex Kumar', tier: 'concession', expectedFeeCents: 15000 },
+    });
+    expect(g1.status).toBe(200);
+    expect(g2.status).toBe(200);
+    expect(Object.keys(g2.json.doc.dues)).toEqual(['import-alex-kumar', 'import-alex-kumar-2']);
+
+    // 2. Import Dues CSV with two partial payments for p-ft ($100 + $150) AND two unlinked "Dhruv Patel" rows
+    const csvImport = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'import_csv',
+        defaultDate: '2026-04-10',
+        rows: [
+          { playerId: 'p-ft', playerName: 'Full Timer', tier: 'full_time', expectedFeeCents: 25000, amountPaidCents: 10000, method: 'zelle', comments: 'Installment 1' },
+          { playerId: 'p-ft', playerName: 'Full Timer', tier: 'full_time', expectedFeeCents: 25000, amountPaidCents: 15000, method: 'zelle', comments: 'Installment 2' },
+          { playerId: null, playerName: 'Dhruv Patel', tier: 'full_time', expectedFeeCents: 25000, amountPaidCents: 25000, method: 'zelle' },
+          { playerId: null, playerName: 'Dhruv Patel', tier: 'part_time', expectedFeeCents: 0, amountPaidCents: 2500, method: 'cash' },
+        ],
+      },
+    });
+    expect(csvImport.status).toBe(200);
+    expect(csvImport.json.doc.dues['p-ft'].payments).toHaveLength(2);
+    expect(csvImport.json.doc.dues['import-dhruv-patel']).toBeDefined();
+    expect(csvImport.json.doc.dues['import-dhruv-patel-2']).toBeDefined();
+
+    // 3. bulk_mark_paid with duplicate IDs on closed season -> charges once and creates exactly 1 linked ledger row per player
+    await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'close_season' },
+    });
+    const bulkClosed = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'bulk_mark_paid',
+        duesIds: ['import-alex-kumar', 'import-alex-kumar', 'import-alex-kumar-2'],
+        date: '2026-11-10',
+        method: 'zelle',
+      },
+    });
+    expect(bulkClosed.status).toBe(200);
+    expect(bulkClosed.json.recordedCount).toBe(2);
+    expect(bulkClosed.json.doc.dues['import-alex-kumar'].payments).toHaveLength(1);
+
+    const winterView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'winter-26' } });
+    expect(winterView.json.doc.ledger).toHaveLength(2);
+    expect(winterView.json.overview.otherCreditsCents).toBe(40000); // $250 + $150, not $650!
+
+    // 4. per_team budget clone prunes orphaned team names from a season with different teams
+    const seasonsList: Season[] = JSON.parse(getBucket('seasons').get('seasons-list')!.raw);
+    seasonsList.push({
+      id: 'spring-27',
+      name: 'Spring 2027',
+      startDate: '2027-04-01',
+      endDate: '2027-06-30',
+      isActive: false,
+      teams: [{ teamName: 'Tigers', division: 'T20' }], // 'Bulls' was retired!
+      createdAt: '2027-03-01T00:00:00Z',
+      createdBy: 'super@gscc.org',
+    });
+    getBucket('seasons').set('seasons-list', { raw: JSON.stringify(seasonsList), etag: 'e-s3' });
+
+    const savePerTeam = await callHandler(budgetSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'winter-26',
+        action: 'save',
+        items: [
+          {
+            id: 'pt-item',
+            category: 'ground_fees',
+            description: 'Ground split',
+            qty: 1,
+            unitPriceCents: 0,
+            allocationMode: 'per_team',
+            teamAmountsCents: { Tigers: 120000, Bulls: 80000 },
+          },
+        ],
+        expectedSponsorshipCents: 10000,
+        carryForwardOffsetCents: 0,
+      },
+    });
+    expect(savePerTeam.status).toBe(200);
+
+    const cloneSpring = await callHandler(budgetSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'spring-27', action: 'clone', sourceSeasonId: 'winter-26' },
+    });
+    expect(cloneSpring.status).toBe(200);
+    expect(cloneSpring.json.prunedOrphanedTeams).toBe(true);
+    expect(cloneSpring.json.doc.budget.items[0].teamAmountsCents).toEqual({ Tigers: 120000 });
+
+    const springView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'spring-27' } });
+    expect(springView.json.budgetComputed.grandTotalCents).toBe(120000); // Zero phantom Bulls $800!
+  });
+
+  it('enforces predecessor-closed invariant on close_season, rolls back cross-season failures, prevents concurrent restore double-credits, and falls back to seasons-index', async () => {
+    // 1. Link winter-26 -> summer-26 while summer-26 is still OPEN -> closing winter-26 must fail with 400!
+    await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'update_chain', previousSeasonId: 'summer-26' },
+    });
+    const prematureClose = await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'close_season' },
+    });
+    expect(prematureClose.status).toBe(400);
+    expect(prematureClose.json.error).toMatch(/still open/i);
+
+    // Verify BofA checkpoint works
+    const bofaRes = await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'verify_bofa', balanceCents: 50000, verifiedDate: '2026-08-01', note: 'Aug stmt' },
+    });
+    expect(bofaRes.status).toBe(200);
+    expect(bofaRes.json.doc.bofaVerified.balanceCents).toBe(50000);
+
+    // Populate & close summer-26
+    await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'populate_roster', mode: 'active' },
+    });
+    await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'close_season' },
+    });
+
+    // 2. Post two voided straggler credits ($25 each) for p-pt ($25 total owed in summer-26),
+    //    then fire two CONCURRENT restore requests -> only ONE may succeed; the loser rolls back!
+    const p1 = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'record_payment', duesId: 'p-pt', amountCents: 2500, kind: 'pt_game_fee', date: '2026-11-01', method: 'zelle' },
+    });
+    const l1 = p1.json.doc.dues['p-pt'].payments[0].linkedLedgerEntryId;
+    await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'void', entryId: l1, reason: 'void 1' },
+    });
+
+    const p2 = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'record_payment', duesId: 'p-pt', amountCents: 2500, kind: 'pt_game_fee', date: '2026-11-02', method: 'zelle' },
+    });
+    const l2 = p2.json.doc.dues['p-pt'].payments[1].linkedLedgerEntryId;
+    await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'void', entryId: l2, reason: 'void 2' },
+    });
+
+    const [r1, r2] = await Promise.all([
+      callHandler(ledgerSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'winter-26', action: 'restore', entryId: l1 },
+      }),
+      callHandler(ledgerSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'winter-26', action: 'restore', entryId: l2 },
+      }),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([200, 400]);
+
+    const winterCheck = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'winter-26' } });
+    const activeCredits = winterCheck.json.doc.ledger.filter((e: any) => !e.voidedAt);
+    expect(activeCredits).toHaveLength(1);
+    expect(winterCheck.json.overview.otherCreditsCents).toBe(2500);
+
+    const summerCheck = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
+    expect(summerCheck.json.duesComputed.find((d: any) => d.id === 'p-pt').settledLaterCents).toBe(2500);
+
+    // 3. Remove summer-26 from seasons-list (leaving it in finance index) -> voiding the active ledger entry in winter-26
+    //    still finds summer-26 via index fallback and cascades the void cleanly!
+    const onlyWinter = JSON.parse(getBucket('seasons').get('seasons-list')!.raw).filter((s: Season) => s.id === 'winter-26');
+    getBucket('seasons').set('seasons-list', { raw: JSON.stringify(onlyWinter), etag: 'e-only-winter' });
+
+    const activeLedId = activeCredits[0].id;
+    const voidWithDeletedSeason = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'void', entryId: activeLedId, reason: 'index fallback test' },
+    });
+    expect(voidWithDeletedSeason.status).toBe(200);
+    const summerDocRaw = JSON.parse(getBucket('finance').get('season-summer-26')!.raw);
+    expect(summerDocRaw.dues['p-pt'].payments.every((p: any) => Boolean(p.voidedAt))).toBe(true);
+  });
+
+  it('rejects malformed JSON, null array items, Infinity/negative numbers, prototype keys, and cross-type ledger categories with 400', async () => {
+    // Malformed JSON -> 400 (never 500) across all 5 POST handlers
+    for (const fn of [duesSave, ledgerSave, budgetSave, seasonConfig, updateClubRoles]) {
+      const res = await fn(
+        {
+          httpMethod: 'POST',
+          headers: superHeaders,
+          queryStringParameters: {},
+          body: '{malformed json',
+          isBase64Encoded: false,
+        } as any,
+        {} as any
+      );
+      expect((res as { statusCode: number }).statusCode).toBe(400);
+    }
+
+    // [null] array items and Infinity values -> 400
+    expect(
+      (await callHandler(budgetSave, { method: 'POST', headers: superHeaders, body: { seasonId: 'summer-26', action: 'save', items: [null] } })).status
+    ).toBe(400);
+    expect(
+      (await callHandler(budgetSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'summer-26', action: 'save', items: [{ description: 'Bad', category: 'balls', qty: 'Infinity', unitPriceCents: 100 }] },
+      })).status
+    ).toBe(400);
+    expect(
+      (await callHandler(duesSave, { method: 'POST', headers: superHeaders, body: { seasonId: 'summer-26', action: 'import_csv', rows: [null] } })).status
+    ).toBe(400);
+    expect(
+      (await callHandler(ledgerSave, { method: 'POST', headers: superHeaders, body: { seasonId: 'summer-26', action: 'import_csv', rows: [null] } })).status
+    ).toBe(400);
+
+    // Prototype keys ('toString', '__proto__', 'constructor') rejected cleanly with 400
+    expect(
+      (await callHandler(duesSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'summer-26', action: 'record_payment', duesId: 'toString', amountCents: 5000 },
+      })).status
+    ).toBe(400);
+    expect(
+      (await callHandler(duesSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'summer-26', action: 'upsert_dues', id: '__proto__', playerName: 'Proto', tier: 'full_time' },
+      })).status
+    ).toBe(400);
+
+    // Cross-type category mismatch ('ground_fees' on 'credit') rejected on create, update, and import_csv
+    expect(
+      (await callHandler(ledgerSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'summer-26', action: 'create', type: 'credit', category: 'ground_fees', description: 'Mismatch', amountCents: 5000 },
+      })).status
+    ).toBe(400);
+
+    // Valid ledger import_csv + update (with negative unitPriceCents rejected)
+    const ledImport = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'import_csv',
+        rows: [{ date: '2026-05-01', type: 'debit', category: 'balls', team: 'Tigers', description: 'Match balls', qty: 6, unitPriceCents: 1500, amountCents: 9000, method: 'zelle' }],
+      },
+    });
+    expect(ledImport.status).toBe(200);
+    const createdId = ledImport.json.doc.ledger[0].id;
+
+    expect(
+      (await callHandler(ledgerSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'summer-26', action: 'update', entryId: createdId, unitPriceCents: -500 },
+      })).status
+    ).toBe(400);
+
+    // Flipping type from debit -> credit without providing a credit category fails with 400
+    expect(
+      (await callHandler(ledgerSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: { seasonId: 'summer-26', action: 'update', entryId: createdId, type: 'credit' },
+      })).status
+    ).toBe(400);
+
+    // Valid update succeeds and records before/after history
+    const validUpdate = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'update', entryId: createdId, amountCents: 9500, unitPriceCents: 1583, description: 'Match balls (6-pack)' },
+    });
+    expect(validUpdate.status).toBe(200);
+    expect(validUpdate.json.doc.ledger[0].amountCents).toBe(9500);
+    expect(validUpdate.json.doc.ledger[0].history).toHaveLength(2);
+  });
+
+  it('rolls back closed-season straggler payment if writing the receiving season ledger fails mid-flight', async () => {
+    await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'populate_roster', mode: 'active' },
+    });
+    await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'close_season' },
+    });
+
+    // Simulate winter-26 becoming closed right after the pre-check by intercepting winter-26 after its initial read
+    let winterReads = 0;
+    const finBucket = getBucket('finance');
+    const origGetWithMeta = finBucket.get.bind(finBucket);
+    const closedWinterDoc = {
+      version: 1,
+      seasonId: 'winter-26',
+      seasonName: 'Winter 2026-27',
+      status: 'closed',
+      previousSeasonId: 'summer-26',
+      openingBalanceOverrideCents: null,
+      lockedOpeningBalanceCents: 0,
+      closedClosingBalanceCents: 0,
+      bofaVerified: null,
+      defaults: { fullTimeFeeCents: 25000, partTimeGameFeeCents: 2500 },
+      budget: { items: [], expectedSponsorshipCents: 0, carryForwardOffsetCents: 0 },
+      dues: {},
+      ledger: [],
+      seasonHistory: [],
+      createdAt: '2026-10-01T00:00:00Z',
+      updatedAt: '2026-10-01T00:00:00Z',
+    };
+    finBucket.get = ((key: string) => {
+      if (key === 'season-winter-26') {
+        winterReads++;
+        if (winterReads >= 2) {
+          return { raw: JSON.stringify(closedWinterDoc), etag: 'etag-closed-race' };
+        }
+      }
+      return origGetWithMeta(key);
+    }) as typeof finBucket.get;
+
+    try {
+      const racedPay = await callHandler(duesSave, {
+        method: 'POST',
+        headers: superHeaders,
+        body: {
+          seasonId: 'summer-26',
+          action: 'record_payment',
+          duesId: 'p-pt',
+          amountCents: 2500,
+          kind: 'pt_game_fee',
+          date: '2026-11-15',
+          method: 'zelle',
+        },
+      });
+      expect(racedPay.status).toBe(400);
+    } finally {
+      finBucket.get = origGetWithMeta;
+    }
+
+    // Verify compensating rollback removed the uncommitted payment from summer-26 so p-pt stays unpaid!
+    const summerAfter = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
+    const ptRec = summerAfter.json.doc.dues['p-pt'];
+    expect(ptRec.payments).toHaveLength(0);
+    expect(summerAfter.json.duesComputed.find((d: any) => d.id === 'p-pt').status).toBe('unpaid');
   });
 });

@@ -41,7 +41,22 @@ export const handler: Handler = async (
       };
     }
 
-    const body = JSON.parse(event.body || '{}');
+    let body: Record<string, any>;
+    try {
+      const parsed = JSON.parse(event.body || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {
+          statusCode: 400,
+          body: JSON.stringify({ error: 'Invalid JSON request body' }),
+        };
+      }
+      body = parsed;
+    } catch {
+      return {
+        statusCode: 400,
+        body: JSON.stringify({ error: 'Invalid JSON request body' }),
+      };
+    }
     const { username, playerId, clubRoles } = body;
 
     if (!username && !playerId) {

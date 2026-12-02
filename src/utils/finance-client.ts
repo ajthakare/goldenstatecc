@@ -33,6 +33,7 @@ import {
   exportLedgerToCsv,
   exportSeasonStatementCsv,
   formatCents,
+  normalizeFinanceCategory,
   parseDollarsToCents,
   parseDuesCsvPreview,
   parseLedgerCsvPreview,
@@ -143,15 +144,39 @@ export function initFinanceApp(): void {
   let budgetDraftCarryOffsetCents = 0;
   let budgetDirty = false;
 
-  // CSV preview state
+  // CSV preview state & request sequence / in-flight action locks
   let duesCsvRows: DuesCsvPreviewRow[] = [];
+  let duesCsvBaseWarnings: string[] = [];
   let ledgerCsvRows: LedgerCsvPreviewRow[] = [];
+  let ledgerCsvBaseWarnings: string[] = [];
   let currentAnnualReport: AnnualCashReport | null = null;
+  let seasonLoadSeq = 0;
+  let annualLoadSeq = 0;
+  const inFlightActions = new Set<string>();
 
   // DOM helpers
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
   const toastEl = $('fin-toast');
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function withActionLock(
+    key: string,
+    btn: HTMLButtonElement | null | undefined,
+    fn: () => Promise<void>,
+    opts: { allowWhenClosed?: boolean } = {}
+  ): Promise<void> {
+    if (inFlightActions.has(key)) return;
+    inFlightActions.add(key);
+    if (btn) btn.disabled = true;
+    try {
+      await fn();
+    } finally {
+      inFlightActions.delete(key);
+      if (btn) {
+        btn.disabled = opts.allowWhenClosed ? false : payload?.doc?.status === 'closed';
+      }
+    }
+  }
 
   function showToast(msg: string, kind: 'success' | 'error' = 'success'): void {
     if (!toastEl) return;
@@ -203,7 +228,11 @@ export function initFinanceApp(): void {
   // Data Loading
   // ============================================================================
 
-  async function loadSeason(seasonId?: string | null): Promise<void> {
+  async function loadSeason(
+    seasonId?: string | null,
+    opts: { preserveBudgetDraft?: boolean } = {}
+  ): Promise<void> {
+    const seq = ++seasonLoadSeq;
     const loading = $('fin-loading');
     const content = $('fin-content');
     const empty = $('fin-empty');
@@ -212,9 +241,26 @@ export function initFinanceApp(): void {
     try {
       const qs = seasonId ? `?seasonId=${encodeURIComponent(seasonId)}` : '';
       const data = await apiJson<SeasonPayload>(`/.netlify/functions/finance-season-get${qs}`);
+      if (seq !== seasonLoadSeq) return;
+
+      const nextSeasonId = data.selectedSeason?.id || null;
+      const switchedSeason = Boolean(currentSeasonId && nextSeasonId && currentSeasonId !== nextSeasonId);
+
       payload = data;
-      currentSeasonId = data.selectedSeason?.id || null;
+      currentSeasonId = nextSeasonId;
       selectedDuesIds.clear();
+
+      if (switchedSeason) {
+        ledgerTeamFilter = 'all';
+        ledgerTagFilter = 'all';
+        ledgerCategoryFilter = 'all';
+        ledgerTypeFilter = 'all';
+        ledgerSearch = '';
+        const lType = $<HTMLSelectElement>('fin-ledger-type-filter');
+        if (lType) lType.value = 'all';
+        const lSearch = $<HTMLInputElement>('fin-ledger-search');
+        if (lSearch) lSearch.value = '';
+      }
 
       if (!data.doc || !data.selectedSeason) {
         if (loading) loading.style.display = 'none';
@@ -223,13 +269,15 @@ export function initFinanceApp(): void {
         return;
       }
 
-      budgetDraftItems = (data.doc.budget?.items || []).map((i) => ({
-        ...i,
-        teamAmountsCents: i.teamAmountsCents ? { ...i.teamAmountsCents } : undefined,
-      }));
-      budgetDraftSponsorCents = data.doc.budget?.expectedSponsorshipCents || 0;
-      budgetDraftCarryOffsetCents = data.doc.budget?.carryForwardOffsetCents || 0;
-      budgetDirty = false;
+      if (!(opts.preserveBudgetDraft && budgetDirty && !switchedSeason)) {
+        budgetDraftItems = (data.doc.budget?.items || []).map((i) => ({
+          ...i,
+          teamAmountsCents: i.teamAmountsCents ? { ...i.teamAmountsCents } : undefined,
+        }));
+        budgetDraftSponsorCents = data.doc.budget?.expectedSponsorshipCents || 0;
+        budgetDraftCarryOffsetCents = data.doc.budget?.carryForwardOffsetCents || 0;
+        budgetDirty = false;
+      }
 
       if (loading) loading.style.display = 'none';
       if (empty) empty.style.display = 'none';
@@ -237,6 +285,7 @@ export function initFinanceApp(): void {
 
       renderAll();
     } catch (err) {
+      if (seq !== seasonLoadSeq) return;
       if (loading) loading.style.display = 'none';
       showToast(err instanceof Error ? err.message : 'Failed to load finance data', 'error');
     }
@@ -518,7 +567,18 @@ export function initFinanceApp(): void {
   function renderBudgetTab(): void {
     if (!payload?.doc || !payload.selectedSeason) return;
     const isClosed = payload.doc.status === 'closed';
-    const teams = payload.selectedSeason.teams.length > 0 ? payload.selectedSeason.teams : ['All Teams'];
+    const baseTeams = payload.selectedSeason.teams.length > 0 ? payload.selectedSeason.teams : ['All Teams'];
+    const extraTeams: string[] = [];
+    for (const item of budgetDraftItems) {
+      if (item.allocationMode === 'per_team' && item.teamAmountsCents) {
+        for (const [k, v] of Object.entries(item.teamAmountsCents)) {
+          if (v && !baseTeams.includes(k) && !extraTeams.includes(k)) {
+            extraTeams.push(k);
+          }
+        }
+      }
+    }
+    const teams = [...baseTeams, ...extraTeams];
     const draftBudget = {
       items: budgetDraftItems,
       expectedSponsorshipCents: budgetDraftSponsorCents,
@@ -825,16 +885,16 @@ export function initFinanceApp(): void {
               method: 'zelle',
             }),
           });
-          showToast(
-            res.routedToSeasonName
-              ? `Payment recorded & cash routed to ${res.routedToSeasonName}`
-              : `Marked paid (${formatCents(amountCents)})`
-          );
-          await loadSeason(currentSeasonId);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : 'Failed to mark paid', 'error');
-          btn.disabled = false;
-        }
+              showToast(
+                res.routedToSeasonName
+                  ? `Payment recorded & cash routed to ${res.routedToSeasonName}`
+                  : `Marked paid (${formatCents(amountCents)})`
+              );
+              await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Failed to mark paid', 'error');
+              btn.disabled = false;
+            }
       });
     });
 
@@ -900,32 +960,45 @@ export function initFinanceApp(): void {
       }
     }
 
-    // Populate filter dropdowns dynamically
+    // Populate filter dropdowns dynamically (resetting any filter value not present in this season)
     const catFilter = $<HTMLSelectElement>('fin-ledger-cat-filter');
     if (catFilter) {
-      const prev = catFilter.value || ledgerCategoryFilter;
+      const validCats = Object.keys(FINANCE_CATEGORY_LABELS).filter((k) => k !== 'member_dues');
+      if (ledgerCategoryFilter !== 'all' && !validCats.includes(ledgerCategoryFilter)) {
+        ledgerCategoryFilter = 'all';
+      }
       catFilter.innerHTML =
         `<option value="all">All Categories</option>` +
         Object.entries(FINANCE_CATEGORY_LABELS)
           .filter(([k]) => k !== 'member_dues')
-          .map(([k, label]) => `<option value="${k}" ${prev === k ? 'selected' : ''}>${esc(label)}</option>`)
+          .map(([k, label]) => `<option value="${k}" ${ledgerCategoryFilter === k ? 'selected' : ''}>${esc(label)}</option>`)
           .join('');
     }
     const teamFilter = $<HTMLSelectElement>('fin-ledger-team-filter');
     if (teamFilter) {
-      const prev = teamFilter.value || ledgerTeamFilter;
-      const teamOpts = ['All Teams', ...selectedSeason.teams];
+      const teamOpts = [
+        'All Teams',
+        ...new Set([
+          ...selectedSeason.teams,
+          ...(doc.ledger || []).map((e) => (e.team || '').trim()).filter(Boolean),
+        ]),
+      ];
+      if (ledgerTeamFilter !== 'all' && !teamOpts.includes(ledgerTeamFilter)) {
+        ledgerTeamFilter = 'all';
+      }
       teamFilter.innerHTML =
         `<option value="all">All Team Filters</option>` +
-        teamOpts.map((t) => `<option value="${esc(t)}" ${prev === t ? 'selected' : ''}>${esc(t)}</option>`).join('');
+        teamOpts.map((t) => `<option value="${esc(t)}" ${ledgerTeamFilter === t ? 'selected' : ''}>${esc(t)}</option>`).join('');
     }
     const tagFilter = $<HTMLSelectElement>('fin-ledger-tag-filter');
     if (tagFilter) {
-      const prev = tagFilter.value || ledgerTagFilter;
       const tags = [...new Set((doc.ledger || []).map((e) => (e.projectTag || '').trim()).filter(Boolean))].sort();
+      if (ledgerTagFilter !== 'all' && !tags.includes(ledgerTagFilter)) {
+        ledgerTagFilter = 'all';
+      }
       tagFilter.innerHTML =
         `<option value="all">All Event Tags</option>` +
-        tags.map((t) => `<option value="${esc(t)}" ${prev === t ? 'selected' : ''}>${esc(t)}</option>`).join('');
+        tags.map((t) => `<option value="${esc(t)}" ${ledgerTagFilter === t ? 'selected' : ''}>${esc(t)}</option>`).join('');
     }
 
     // Sort chronologically to compute accurate running ledger balance
@@ -1005,7 +1078,7 @@ export function initFinanceApp(): void {
             <td class="text-right is-positive">${entry.type === 'credit' ? `<strong>${formatCents(entry.amountCents)}</strong>` : '—'}</td>
             <td class="text-right" style="white-space:nowrap;">${isVoided ? '—' : formatCents(runningCents)}</td>
             <td class="fin-actions-cell">
-              ${!isClosed && !isVoided ? `<button type="button" class="fin-btn-sm" data-led-edit="${esc(entry.id)}">Edit</button>` : ''}
+              ${!isClosed && !isVoided && !entry.sourceClosedSeasonId ? `<button type="button" class="fin-btn-sm" data-led-edit="${esc(entry.id)}">Edit</button>` : ''}
               ${!isClosed && !isVoided ? `<button type="button" class="fin-btn-sm is-danger" data-led-void="${esc(entry.id)}">Void</button>` : ''}
               ${!isClosed && isVoided ? `<button type="button" class="fin-btn-sm" data-led-restore="${esc(entry.id)}">Restore</button>` : ''}
               <button type="button" class="fin-btn-sm" data-led-hist="${esc(entry.id)}">Log</button>
@@ -1268,84 +1341,108 @@ export function initFinanceApp(): void {
     if (!confirm(`Close and lock "${payload.doc.seasonName}"? This freezes its P&L and snapshots ${formatCents(payload.overview.closingBalanceCents)} as the carry-forward for the next season.`)) {
       return;
     }
-    try {
-      await apiJson('/.netlify/functions/finance-season-config', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'close_season' }),
-      });
-      showToast('Season closed & locked');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to close season', 'error');
-    }
+    const btn = $<HTMLButtonElement>('fin-close-season-btn');
+    await withActionLock('close_season', btn, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-season-config', {
+          method: 'POST',
+          body: JSON.stringify({ seasonId: currentSeasonId, action: 'close_season' }),
+        });
+        showToast('Season closed & locked');
+        await loadSeason(currentSeasonId);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to close season', 'error');
+      }
+    });
   }
 
   async function handleUnlockSeason(): Promise<void> {
     const reason = prompt('Super Admin Unlock — enter a reason for reopening this closed season (recorded in audit history):');
     if (!reason || !reason.trim()) return;
-    try {
-      await apiJson('/.netlify/functions/finance-season-config', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'unlock_season', reason: reason.trim() }),
-      });
-      showToast('Season unlocked');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to unlock season', 'error');
-    }
+    const btn = $<HTMLButtonElement>('fin-unlock-season-btn');
+    await withActionLock(
+      'unlock_season',
+      btn,
+      async () => {
+        try {
+          await apiJson('/.netlify/functions/finance-season-config', {
+            method: 'POST',
+            body: JSON.stringify({ seasonId: currentSeasonId, action: 'unlock_season', reason: reason.trim() }),
+          });
+          showToast('Season unlocked');
+          await loadSeason(currentSeasonId);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to unlock season', 'error');
+        }
+      },
+      { allowWhenClosed: true }
+    );
   }
 
   async function handleVoidPayment(duesId: string, paymentId: string): Promise<void> {
     const reason = prompt('Enter reason for voiding this payment (preserved in permanent history):');
     if (!reason || !reason.trim()) return;
-    try {
-      await apiJson('/.netlify/functions/finance-dues-save', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'void_payment', duesId, paymentId, reason: reason.trim() }),
-      });
-      showToast('Payment voided');
-      closeModal('fin-dues-modal');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to void payment', 'error');
-    }
+    await withActionLock(
+      `void_payment:${paymentId}`,
+      null,
+      async () => {
+        try {
+          await apiJson('/.netlify/functions/finance-dues-save', {
+            method: 'POST',
+            body: JSON.stringify({ seasonId: currentSeasonId, action: 'void_payment', duesId, paymentId, reason: reason.trim() }),
+          });
+          showToast('Payment voided');
+          closeModal('fin-dues-modal');
+          await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to void payment', 'error');
+        }
+      },
+      { allowWhenClosed: true }
+    );
   }
 
   async function handleVoidLedger(entryId: string): Promise<void> {
     const reason = prompt('Enter reason for voiding this ledger entry (record stays in history):');
     if (!reason || !reason.trim()) return;
-    try {
-      await apiJson('/.netlify/functions/finance-ledger-save', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'void', entryId, reason: reason.trim() }),
-      });
-      showToast('Ledger entry voided');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to void entry', 'error');
-    }
+    await withActionLock(`void_ledger:${entryId}`, null, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-ledger-save', {
+          method: 'POST',
+          body: JSON.stringify({ seasonId: currentSeasonId, action: 'void', entryId, reason: reason.trim() }),
+        });
+        showToast('Ledger entry voided');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to void entry', 'error');
+      }
+    });
   }
 
   async function handleRestoreLedger(entryId: string): Promise<void> {
-    try {
-      await apiJson('/.netlify/functions/finance-ledger-save', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'restore', entryId }),
-      });
-      showToast('Ledger entry restored');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to restore entry', 'error');
-    }
+    await withActionLock(`restore_ledger:${entryId}`, null, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-ledger-save', {
+          method: 'POST',
+          body: JSON.stringify({ seasonId: currentSeasonId, action: 'restore', entryId }),
+        });
+        showToast('Ledger entry restored');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to restore entry', 'error');
+      }
+    });
   }
 
   async function loadAnnualReport(year: number): Promise<void> {
+    const seq = ++annualLoadSeq;
     const body = $('fin-annual-body');
     if (body) body.innerHTML = `<p class="fin-muted">Loading ${year} cash-basis report…</p>`;
     try {
       const data = await apiJson<{ report: AnnualCashReport; availableYears: number[] }>(
         `/.netlify/functions/finance-annual-report?year=${year}`
       );
+      if (seq !== annualLoadSeq) return;
       currentAnnualReport = data.report;
       const yearSel = $<HTMLSelectElement>('fin-annual-year');
       if (yearSel) {
@@ -1385,6 +1482,7 @@ export function initFinanceApp(): void {
         `;
       }
     } catch (err) {
+      if (seq !== annualLoadSeq) return;
       if (body) body.innerHTML = `<p class="is-negative">${esc(err instanceof Error ? err.message : 'Failed to load annual report')}</p>`;
     }
   }
@@ -1394,8 +1492,14 @@ export function initFinanceApp(): void {
   // ============================================================================
 
   $<HTMLSelectElement>('fin-season-select')?.addEventListener('change', (e) => {
-    const val = (e.target as HTMLSelectElement).value;
-    if (val) loadSeason(val);
+    const sel = e.target as HTMLSelectElement;
+    const val = sel.value;
+    if (!val || val === currentSeasonId) return;
+    if (budgetDirty && !confirm('You have unsaved Budget Planner changes. Discard them and switch seasons?')) {
+      sel.value = currentSeasonId || '';
+      return;
+    }
+    loadSeason(val);
   });
 
   // Annual 501(c)(3) modal
@@ -1422,24 +1526,27 @@ export function initFinanceApp(): void {
     if (wrap) wrap.style.display = hasPrev ? 'none' : 'block';
   });
   $('fin-save-chain-btn')?.addEventListener('click', async () => {
+    const btn = $<HTMLButtonElement>('fin-save-chain-btn');
     const previousSeasonId = $<HTMLSelectElement>('fin-prev-season')?.value || null;
     const rawOverride = $<HTMLInputElement>('fin-opening-override')?.value || '';
     const openingBalanceOverrideCents = previousSeasonId ? null : parseDollarsToCents(rawOverride) ?? 0;
-    try {
-      await apiJson('/.netlify/functions/finance-season-config', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'update_chain',
-          previousSeasonId,
-          openingBalanceOverrideCents,
-        }),
-      });
-      showToast('Carry-forward chain updated');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to update chain', 'error');
-    }
+    await withActionLock('save_chain', btn, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-season-config', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: 'update_chain',
+            previousSeasonId,
+            openingBalanceOverrideCents,
+          }),
+        });
+        showToast('Carry-forward chain updated');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to update chain', 'error');
+      }
+    });
   });
 
   // Overview: BofA Checkpoint
@@ -1452,16 +1559,24 @@ export function initFinanceApp(): void {
       showToast('Enter a valid BofA balance amount', 'error');
       return;
     }
-    try {
-      await apiJson('/.netlify/functions/finance-season-config', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'verify_bofa', balanceCents, verifiedDate, note }),
-      });
-      showToast('BofA verification saved');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save BofA check', 'error');
-    }
+    const submitBtn = (e.currentTarget as HTMLFormElement | null)?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    await withActionLock(
+      'verify_bofa',
+      submitBtn,
+      async () => {
+        try {
+          await apiJson('/.netlify/functions/finance-season-config', {
+            method: 'POST',
+            body: JSON.stringify({ seasonId: currentSeasonId, action: 'verify_bofa', balanceCents, verifiedDate, note }),
+          });
+          showToast('BofA verification saved');
+          await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to save BofA check', 'error');
+        }
+      },
+      { allowWhenClosed: true }
+    );
   });
 
   // Overview Exports & Season Audit History
@@ -1508,22 +1623,25 @@ export function initFinanceApp(): void {
     renderBudgetTab();
   });
   $('fin-budget-save-btn')?.addEventListener('click', async () => {
-    try {
-      await apiJson('/.netlify/functions/finance-budget-save', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'save',
-          items: budgetDraftItems,
-          expectedSponsorshipCents: budgetDraftSponsorCents,
-          carryForwardOffsetCents: budgetDraftCarryOffsetCents,
-        }),
-      });
-      showToast('Budget saved');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save budget', 'error');
-    }
+    const btn = $<HTMLButtonElement>('fin-budget-save-btn');
+    await withActionLock('budget_save', btn, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-budget-save', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: 'save',
+            items: budgetDraftItems,
+            expectedSponsorshipCents: budgetDraftSponsorCents,
+            carryForwardOffsetCents: budgetDraftCarryOffsetCents,
+          }),
+        });
+        showToast('Budget saved');
+        await loadSeason(currentSeasonId);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to save budget', 'error');
+      }
+    });
   });
   $('fin-budget-clone-btn')?.addEventListener('click', async () => {
     const sourceSeasonId = $<HTMLSelectElement>('fin-budget-clone-select')?.value;
@@ -1532,16 +1650,19 @@ export function initFinanceApp(): void {
       return;
     }
     if (budgetDraftItems.length > 0 && !confirm('Replace current budget items with the cloned season budget?')) return;
-    try {
-      await apiJson('/.netlify/functions/finance-budget-save', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'clone', sourceSeasonId }),
-      });
-      showToast('Budget cloned');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to clone budget', 'error');
-    }
+    const btn = $<HTMLButtonElement>('fin-budget-clone-btn');
+    await withActionLock('budget_clone', btn, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-budget-save', {
+          method: 'POST',
+          body: JSON.stringify({ seasonId: currentSeasonId, action: 'clone', sourceSeasonId }),
+        });
+        showToast('Budget cloned');
+        await loadSeason(currentSeasonId);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to clone budget', 'error');
+      }
+    });
   });
 
   // Season Dues Controls
@@ -1552,34 +1673,40 @@ export function initFinanceApp(): void {
       showToast('Enter valid non-negative default amounts', 'error');
       return;
     }
-    try {
-      await apiJson('/.netlify/functions/finance-season-config', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'update_defaults',
-          fullTimeFeeCents: ft,
-          partTimeGameFeeCents: pt,
-        }),
-      });
-      showToast('Season fee defaults updated');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save defaults', 'error');
-    }
+    const btn = $<HTMLButtonElement>('fin-save-defaults-btn');
+    await withActionLock('save_defaults', btn, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-season-config', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: 'update_defaults',
+            fullTimeFeeCents: ft,
+            partTimeGameFeeCents: pt,
+          }),
+        });
+        showToast('Season fee defaults updated');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to save defaults', 'error');
+      }
+    });
   });
 
   async function populateRoster(mode: 'core' | 'active'): Promise<void> {
-    try {
-      const res = await apiJson<{ addedCount: number }>('/.netlify/functions/finance-dues-save', {
-        method: 'POST',
-        body: JSON.stringify({ seasonId: currentSeasonId, action: 'populate_roster', mode }),
-      });
-      showToast(res.addedCount > 0 ? `Added ${res.addedCount} player(s)` : 'All players in that pool are already listed');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to populate roster', 'error');
-    }
+    const btn = $<HTMLButtonElement>(mode === 'core' ? 'fin-pop-core-btn' : 'fin-pop-active-btn');
+    await withActionLock(`populate_roster:${mode}`, btn, async () => {
+      try {
+        const res = await apiJson<{ addedCount: number }>('/.netlify/functions/finance-dues-save', {
+          method: 'POST',
+          body: JSON.stringify({ seasonId: currentSeasonId, action: 'populate_roster', mode }),
+        });
+        showToast(res.addedCount > 0 ? `Added ${res.addedCount} player(s)` : 'All players in that pool are already listed');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to populate roster', 'error');
+      }
+    });
   }
   $('fin-pop-core-btn')?.addEventListener('click', () => populateRoster('core'));
   $('fin-pop-active-btn')?.addEventListener('click', () => populateRoster('active'));
@@ -1614,36 +1741,51 @@ export function initFinanceApp(): void {
       ? `Mark ${ids.length} selected player(s) paid on this CLOSED season? Cash credits will auto-post into your active Open season's ledger.`
       : `Mark ${ids.length} selected player(s) paid via Zelle for their full remaining balance today?`;
     if (!confirm(msg)) return;
-    try {
-      const res = await apiJson<{ recordedCount: number; routedToSeasonName?: string | null }>(
-        '/.netlify/functions/finance-dues-save',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            seasonId: currentSeasonId,
-            action: 'bulk_mark_paid',
-            duesIds: ids,
-            date: todayIso(),
-            method: 'zelle',
-          }),
+    const btn = $<HTMLButtonElement>('fin-bulk-pay-btn');
+    await withActionLock(
+      'bulk_mark_paid',
+      btn,
+      async () => {
+        try {
+          const res = await apiJson<{ recordedCount: number; routedToSeasonName?: string | null }>(
+            '/.netlify/functions/finance-dues-save',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                seasonId: currentSeasonId,
+                action: 'bulk_mark_paid',
+                duesIds: ids,
+                date: todayIso(),
+                method: 'zelle',
+              }),
+            }
+          );
+          showToast(
+            res.routedToSeasonName
+              ? `Settled ${res.recordedCount} player(s) → cash posted to ${res.routedToSeasonName}`
+              : `Marked ${res.recordedCount} player(s) paid`
+          );
+          await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Bulk mark paid failed', 'error');
         }
-      );
-      showToast(
-        res.routedToSeasonName
-          ? `Settled ${res.recordedCount} player(s) → cash posted to ${res.routedToSeasonName}`
-          : `Marked ${res.recordedCount} player(s) paid`
-      );
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Bulk mark paid failed', 'error');
-    }
+      },
+      { allowWhenClosed: true }
+    );
   });
 
   // Dues Modal: player picker autofill & tier expected-fee autofill
   $<HTMLSelectElement>('fin-dues-player-pick')?.addEventListener('change', (e) => {
     const sel = e.target as HTMLSelectElement;
     const opt = sel.selectedOptions[0];
-    if (!opt || !opt.value) return;
+    if (!opt || !opt.value) {
+      if (!($<HTMLInputElement>('fin-dues-id')?.value)) {
+        ($<HTMLInputElement>('fin-dues-playerId')!).value = '';
+        ($<HTMLInputElement>('fin-dues-name')!).value = '';
+        ($<HTMLInputElement>('fin-dues-team')!).value = '';
+      }
+      return;
+    }
     ($<HTMLInputElement>('fin-dues-playerId')!).value = opt.value;
     ($<HTMLInputElement>('fin-dues-name')!).value = opt.dataset.name || '';
     ($<HTMLInputElement>('fin-dues-team')!).value = opt.dataset.teams || '';
@@ -1665,32 +1807,35 @@ export function initFinanceApp(): void {
   // Dues Modal: Save tier/rollover/config
   $('fin-dues-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    try {
-      const tier = ($<HTMLSelectElement>('fin-dues-tier')!).value as DuesTier;
-      await apiJson('/.netlify/functions/finance-dues-save', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'upsert_dues',
-          id: ($<HTMLInputElement>('fin-dues-id')!).value || undefined,
-          playerId: ($<HTMLInputElement>('fin-dues-playerId')!).value || undefined,
-          playerName: ($<HTMLInputElement>('fin-dues-name')!).value,
-          teamHint: ($<HTMLInputElement>('fin-dues-team')!).value,
-          tier,
-          expectedFeeCents: parseDollarsToCents(($<HTMLInputElement>('fin-dues-expected')!).value) ?? 0,
-          feeReason: ($<HTMLInputElement>('fin-dues-reason')!).value,
-          rolloverCreditCents: parseDollarsToCents(($<HTMLInputElement>('fin-dues-rollover')!).value) ?? 0,
-          rolloverNote: ($<HTMLInputElement>('fin-dues-rollover-note')!).value,
-          ptGameAdjustment: Number(($<HTMLInputElement>('fin-dues-pt-adj')!).value) || 0,
-          notes: ($<HTMLInputElement>('fin-dues-notes')!).value,
-        }),
-      });
-      showToast('Player dues saved');
-      closeModal('fin-dues-modal');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save dues', 'error');
-    }
+    const saveBtn = $<HTMLButtonElement>('fin-dues-save-btn');
+    await withActionLock('upsert_dues', saveBtn, async () => {
+      try {
+        const tier = ($<HTMLSelectElement>('fin-dues-tier')!).value as DuesTier;
+        await apiJson('/.netlify/functions/finance-dues-save', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: 'upsert_dues',
+            id: ($<HTMLInputElement>('fin-dues-id')!).value || undefined,
+            playerId: ($<HTMLInputElement>('fin-dues-playerId')!).value || undefined,
+            playerName: ($<HTMLInputElement>('fin-dues-name')!).value,
+            teamHint: ($<HTMLInputElement>('fin-dues-team')!).value,
+            tier,
+            expectedFeeCents: parseDollarsToCents(($<HTMLInputElement>('fin-dues-expected')!).value) ?? 0,
+            feeReason: ($<HTMLInputElement>('fin-dues-reason')!).value,
+            rolloverCreditCents: parseDollarsToCents(($<HTMLInputElement>('fin-dues-rollover')!).value) ?? 0,
+            rolloverNote: ($<HTMLInputElement>('fin-dues-rollover-note')!).value,
+            ptGameAdjustment: Number(($<HTMLInputElement>('fin-dues-pt-adj')!).value) || 0,
+            notes: ($<HTMLInputElement>('fin-dues-notes')!).value,
+          }),
+        });
+        showToast('Player dues saved');
+        closeModal('fin-dues-modal');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to save dues', 'error');
+      }
+    });
   });
 
   // Dues Modal: Record custom/partial payment
@@ -1702,30 +1847,38 @@ export function initFinanceApp(): void {
       showToast('Enter a positive payment amount', 'error');
       return;
     }
-    try {
-      const res = await apiJson<{ routedToSeasonName?: string | null }>('/.netlify/functions/finance-dues-save', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'record_payment',
-          duesId,
-          amountCents,
-          date: ($<HTMLInputElement>('fin-pay-date')!).value || todayIso(),
-          method: ($<HTMLSelectElement>('fin-pay-method')!).value as PaymentMethod,
-          kind: ($<HTMLSelectElement>('fin-pay-kind')!).value,
-          note: ($<HTMLInputElement>('fin-pay-note')!).value,
-        }),
-      });
-      showToast(
-        res.routedToSeasonName
-          ? `Late payment recorded & cash posted to ${res.routedToSeasonName}`
-          : `Recorded ${formatCents(amountCents)}`
-      );
-      closeModal('fin-dues-modal');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to record payment', 'error');
-    }
+    const submitBtn = (e.currentTarget as HTMLFormElement | null)?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    await withActionLock(
+      'record_payment_modal',
+      submitBtn,
+      async () => {
+        try {
+          const res = await apiJson<{ routedToSeasonName?: string | null }>('/.netlify/functions/finance-dues-save', {
+            method: 'POST',
+            body: JSON.stringify({
+              seasonId: currentSeasonId,
+              action: 'record_payment',
+              duesId,
+              amountCents,
+              date: ($<HTMLInputElement>('fin-pay-date')!).value || todayIso(),
+              method: ($<HTMLSelectElement>('fin-pay-method')!).value as PaymentMethod,
+              kind: ($<HTMLSelectElement>('fin-pay-kind')!).value,
+              note: ($<HTMLInputElement>('fin-pay-note')!).value,
+            }),
+          });
+          showToast(
+            res.routedToSeasonName
+              ? `Late payment recorded & cash posted to ${res.routedToSeasonName}`
+              : `Recorded ${formatCents(amountCents)}`
+          );
+          closeModal('fin-dues-modal');
+          await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to record payment', 'error');
+        }
+      },
+      { allowWhenClosed: true }
+    );
   });
 
   // Push Remind Unpaid Modal
@@ -1752,21 +1905,29 @@ export function initFinanceApp(): void {
       .filter((d) => d.balanceDueCents > 0 && d.playerId)
       .map((d) => d.playerId!);
     if (!playerIds.length) return;
-    try {
-      const res = await apiJson<{ sent: number; total?: number; message?: string }>('/.netlify/functions/push-send', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: ($<HTMLInputElement>('fin-push-title')!).value.trim(),
-          body: ($<HTMLTextAreaElement>('fin-push-body')!).value.trim(),
-          url: '/profile',
-          playerIds,
-        }),
-      });
-      showToast(res.sent > 0 ? `Sent push reminder to ${res.sent} device(s)` : res.message || 'No subscribed devices found');
-      closeModal('fin-push-modal');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Push failed', 'error');
-    }
+    const sendBtn = $<HTMLButtonElement>('fin-push-send-btn');
+    await withActionLock(
+      'push_remind_unpaid',
+      sendBtn,
+      async () => {
+        try {
+          const res = await apiJson<{ sent: number; total?: number; message?: string }>('/.netlify/functions/push-send', {
+            method: 'POST',
+            body: JSON.stringify({
+              title: ($<HTMLInputElement>('fin-push-title')!).value.trim(),
+              body: ($<HTMLTextAreaElement>('fin-push-body')!).value.trim(),
+              url: '/profile',
+              playerIds,
+            }),
+          });
+          showToast(res.sent > 0 ? `Sent push reminder to ${res.sent} device(s)` : res.message || 'No subscribed devices found');
+          closeModal('fin-push-modal');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Push failed', 'error');
+        }
+      },
+      { allowWhenClosed: true }
+    );
   });
 
   // Ledger Controls & Modal
@@ -1803,34 +1964,37 @@ export function initFinanceApp(): void {
       return;
     }
 
-    try {
-      await apiJson('/.netlify/functions/finance-ledger-save', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: entryId ? 'update' : 'create',
-          entryId: entryId || undefined,
-          date: ($<HTMLInputElement>('fin-led-date')!).value || todayIso(),
-          type: ($<HTMLSelectElement>('fin-led-type')!).value,
-          category: ($<HTMLSelectElement>('fin-led-category')!).value,
-          team: ($<HTMLSelectElement>('fin-led-team')!).value,
-          description: ($<HTMLInputElement>('fin-led-desc')!).value.trim(),
-          counterparty: ($<HTMLInputElement>('fin-led-counterparty')!).value.trim(),
-          qty: ($<HTMLInputElement>('fin-led-qty')!).value || null,
-          unitPriceCents: parseDollarsToCents(($<HTMLInputElement>('fin-led-unit')!).value),
-          amountCents,
-          method: ($<HTMLSelectElement>('fin-led-method')!).value,
-          projectTag: ($<HTMLInputElement>('fin-led-tag')!).value.trim(),
-          remarks: ($<HTMLInputElement>('fin-led-remarks')!).value.trim(),
-          settledSourceKeys,
-        }),
-      });
-      showToast(entryId ? 'Ledger entry updated' : settledSourceKeys?.length ? 'Umpiring reimbursed & posted' : 'Ledger entry added');
-      closeModal('fin-ledger-modal');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save ledger entry', 'error');
-    }
+    const submitBtn = (e.currentTarget as HTMLFormElement | null)?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    await withActionLock('ledger_save', submitBtn, async () => {
+      try {
+        await apiJson('/.netlify/functions/finance-ledger-save', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: entryId ? 'update' : 'create',
+            entryId: entryId || undefined,
+            date: ($<HTMLInputElement>('fin-led-date')!).value || todayIso(),
+            type: ($<HTMLSelectElement>('fin-led-type')!).value,
+            category: ($<HTMLSelectElement>('fin-led-category')!).value,
+            team: ($<HTMLSelectElement>('fin-led-team')!).value,
+            description: ($<HTMLInputElement>('fin-led-desc')!).value.trim(),
+            counterparty: ($<HTMLInputElement>('fin-led-counterparty')!).value.trim(),
+            qty: ($<HTMLInputElement>('fin-led-qty')!).value || null,
+            unitPriceCents: parseDollarsToCents(($<HTMLInputElement>('fin-led-unit')!).value),
+            amountCents,
+            method: ($<HTMLSelectElement>('fin-led-method')!).value,
+            projectTag: ($<HTMLInputElement>('fin-led-tag')!).value.trim(),
+            remarks: ($<HTMLInputElement>('fin-led-remarks')!).value.trim(),
+            settledSourceKeys,
+          }),
+        });
+        showToast(entryId ? 'Ledger entry updated' : settledSourceKeys?.length ? 'Umpiring reimbursed & posted' : 'Ledger entry added');
+        closeModal('fin-ledger-modal');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to save ledger entry', 'error');
+      }
+    });
   });
 
   // Ledger filters
@@ -1865,6 +2029,7 @@ export function initFinanceApp(): void {
 
   $('fin-import-dues-btn')?.addEventListener('click', () => {
     duesCsvRows = [];
+    duesCsvBaseWarnings = [];
     const fi = $<HTMLInputElement>('fin-csv-dues-file');
     if (fi) fi.value = '';
     const prev = $('fin-csv-dues-preview');
@@ -1883,10 +2048,11 @@ export function initFinanceApp(): void {
     );
     const { rows, warnings } = parseDuesCsvPreview(text, fakePlayers, payload.doc.defaults);
     duesCsvRows = rows;
-    renderDuesCsvPreview(warnings);
+    duesCsvBaseWarnings = warnings.filter((w) => !w.includes('another CSV row also matched'));
+    renderDuesCsvPreview();
   });
 
-  function renderDuesCsvPreview(warnings: string[] = []): void {
+  function renderDuesCsvPreview(): void {
     const container = $('fin-csv-dues-preview');
     const confirmBtn = $<HTMLButtonElement>('fin-csv-dues-confirm');
     if (!container || !payload) return;
@@ -1894,11 +2060,27 @@ export function initFinanceApp(): void {
     const matched = duesCsvRows.filter((r) => r.matchedPlayerId).length;
     const totalPaid = duesCsvRows.reduce((s, r) => s + r.amountPaidCents, 0);
 
+    // Recompute duplicate player-mapping warnings dynamically when dropdowns change
+    const countsByPid = new Map<string, number>();
+    for (const r of duesCsvRows) {
+      if (r.matchedPlayerId) {
+        countsByPid.set(r.matchedPlayerId, (countsByPid.get(r.matchedPlayerId) || 0) + 1);
+      }
+    }
+    const dupWarnings: string[] = [];
+    for (const [pid, count] of countsByPid.entries()) {
+      if (count > 1) {
+        const pName = payload.rosterPlayers.find((p) => p.id === pid)?.name || pid;
+        dupWarnings.push(`${count} CSV rows are mapped to ${pName} — both rows' payments will be combined onto that player.`);
+      }
+    }
+    const allWarnings = [...duesCsvBaseWarnings, ...dupWarnings];
+
     container.innerHTML = `
       <p class="fin-muted" style="margin:8px 0;">
         Found <strong>${duesCsvRows.length}</strong> row(s) · <strong>${matched}</strong> matched to GSCC players · Total paid: <strong>${formatCents(totalPaid)}</strong>
       </p>
-      ${warnings.length ? `<div class="fin-warn-box">${warnings.map((w) => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
+      ${allWarnings.length ? `<div class="fin-warn-box">${allWarnings.map((w) => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
       <div class="fin-table-wrap" style="max-height:320px;overflow:auto;">
         <table class="fin-table">
           <thead><tr><th>CSV Name</th><th>Match GSCC Player</th><th>Tier</th><th class="text-right">Paid</th><th>Comments</th></tr></thead>
@@ -1935,40 +2117,45 @@ export function initFinanceApp(): void {
         duesCsvRows[idx].matchedPlayerName = pid
           ? payload!.rosterPlayers.find((p) => p.id === pid)?.name || null
           : null;
+        renderDuesCsvPreview();
       });
     });
   }
 
   $('fin-csv-dues-confirm')?.addEventListener('click', async () => {
     if (!duesCsvRows.length) return;
-    try {
-      const res = await apiJson<{ importedCount: number }>('/.netlify/functions/finance-dues-save', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'import_csv',
-          defaultDate: todayIso(),
-          rows: duesCsvRows.map((r) => ({
-            playerId: r.matchedPlayerId,
-            playerName: r.matchedPlayerName || r.rawName,
-            tier: r.tier,
-            expectedFeeCents: r.expectedFeeCents,
-            amountPaidCents: r.amountPaidCents,
-            method: r.method,
-            comments: r.comments,
-          })),
-        }),
-      });
-      showToast(`Imported ${res.importedCount} dues record(s)`);
-      closeModal('fin-csv-dues-modal');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Dues CSV import failed', 'error');
-    }
+    const confirmBtn = $<HTMLButtonElement>('fin-csv-dues-confirm');
+    await withActionLock('import_dues_csv', confirmBtn, async () => {
+      try {
+        const res = await apiJson<{ importedCount: number }>('/.netlify/functions/finance-dues-save', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: 'import_csv',
+            defaultDate: todayIso(),
+            rows: duesCsvRows.map((r) => ({
+              playerId: r.matchedPlayerId,
+              playerName: r.matchedPlayerName || r.rawName,
+              tier: r.tier,
+              expectedFeeCents: r.expectedFeeCents,
+              amountPaidCents: r.amountPaidCents,
+              method: r.method,
+              comments: r.comments,
+            })),
+          }),
+        });
+        showToast(`Imported ${res.importedCount} dues record(s)`);
+        closeModal('fin-csv-dues-modal');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Dues CSV import failed', 'error');
+      }
+    });
   });
 
   $('fin-import-ledger-btn')?.addEventListener('click', () => {
     ledgerCsvRows = [];
+    ledgerCsvBaseWarnings = [];
     const fi = $<HTMLInputElement>('fin-csv-ledger-file');
     if (fi) fi.value = '';
     const prev = $('fin-csv-ledger-preview');
@@ -1984,23 +2171,31 @@ export function initFinanceApp(): void {
     const text = await file.text();
     const res = parseLedgerCsvPreview(text, payload.selectedSeason.teams, todayIso());
     ledgerCsvRows = res.rows;
-    renderLedgerCsvPreview(res.warnings, res.totalCreditsCents, res.totalDebitsCents);
+    ledgerCsvBaseWarnings = res.warnings;
+    renderLedgerCsvPreview();
   });
 
-  function renderLedgerCsvPreview(warnings: string[], creditsCents: number, debitsCents: number): void {
+  function renderLedgerCsvPreview(): void {
     const container = $('fin-csv-ledger-preview');
     const confirmBtn = $<HTMLButtonElement>('fin-csv-ledger-confirm');
     if (!container) return;
     if (confirmBtn) confirmBtn.disabled = ledgerCsvRows.length === 0;
 
+    let creditsCents = 0;
+    let debitsCents = 0;
+    for (const r of ledgerCsvRows) {
+      if (r.type === 'credit') creditsCents += r.amountCents;
+      else debitsCents += r.amountCents;
+    }
+
     container.innerHTML = `
       <p class="fin-muted" style="margin:8px 0;">
         Found <strong>${ledgerCsvRows.length}</strong> row(s) · Credits: <strong class="is-positive">${formatCents(creditsCents)}</strong> · Debits: <strong class="is-negative">${formatCents(debitsCents)}</strong> · Net: <strong>${formatCents(creditsCents - debitsCents, { signed: true })}</strong>
       </p>
-      ${warnings.length ? `<div class="fin-warn-box">${warnings.map((w) => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
+      ${ledgerCsvBaseWarnings.length ? `<div class="fin-warn-box">${ledgerCsvBaseWarnings.map((w) => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
       <div class="fin-table-wrap" style="max-height:320px;overflow:auto;">
         <table class="fin-table">
-          <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Team</th><th class="text-right">Amount</th></tr></thead>
+          <thead><tr><th>Date</th><th>Description</th><th>Type</th><th>Category</th><th>Team</th><th class="text-right">Amount</th></tr></thead>
           <tbody>
             ${ledgerCsvRows
               .map((r, idx) => {
@@ -2009,6 +2204,12 @@ export function initFinanceApp(): void {
                   <tr>
                     <td style="white-space:nowrap;">${esc(r.date)}</td>
                     <td>${esc(r.description)}</td>
+                    <td>
+                      <select class="fin-cell-select" data-csv-ltype="${idx}">
+                        <option value="debit" ${r.type === 'debit' ? 'selected' : ''}>Debit</option>
+                        <option value="credit" ${r.type === 'credit' ? 'selected' : ''}>Credit</option>
+                      </select>
+                    </td>
                     <td>
                       <select class="fin-cell-select" data-csv-lcat="${idx}">
                         ${cats.map((c) => `<option value="${c}" ${r.category === c ? 'selected' : ''}>${esc(FINANCE_CATEGORY_LABELS[c])}</option>`).join('')}
@@ -2023,6 +2224,15 @@ export function initFinanceApp(): void {
         </table>
       </div>
     `;
+    container.querySelectorAll<HTMLSelectElement>('[data-csv-ltype]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.dataset.csvLtype);
+        const nextType = sel.value === 'credit' ? 'credit' : 'debit';
+        ledgerCsvRows[idx].type = nextType;
+        ledgerCsvRows[idx].category = normalizeFinanceCategory(ledgerCsvRows[idx].description, nextType);
+        renderLedgerCsvPreview();
+      });
+    });
     container.querySelectorAll<HTMLSelectElement>('[data-csv-lcat]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const idx = Number(sel.dataset.csvLcat);
@@ -2033,21 +2243,24 @@ export function initFinanceApp(): void {
 
   $('fin-csv-ledger-confirm')?.addEventListener('click', async () => {
     if (!ledgerCsvRows.length) return;
-    try {
-      const res = await apiJson<{ importedCount: number }>('/.netlify/functions/finance-ledger-save', {
-        method: 'POST',
-        body: JSON.stringify({
-          seasonId: currentSeasonId,
-          action: 'import_csv',
-          rows: ledgerCsvRows,
-        }),
-      });
-      showToast(`Imported ${res.importedCount} ledger entry(ies)`);
-      closeModal('fin-csv-ledger-modal');
-      await loadSeason(currentSeasonId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Ledger CSV import failed', 'error');
-    }
+    const confirmBtn = $<HTMLButtonElement>('fin-csv-ledger-confirm');
+    await withActionLock('import_ledger_csv', confirmBtn, async () => {
+      try {
+        const res = await apiJson<{ importedCount: number }>('/.netlify/functions/finance-ledger-save', {
+          method: 'POST',
+          body: JSON.stringify({
+            seasonId: currentSeasonId,
+            action: 'import_csv',
+            rows: ledgerCsvRows,
+          }),
+        });
+        showToast(`Imported ${res.importedCount} ledger entry(ies)`);
+        closeModal('fin-csv-ledger-modal');
+        await loadSeason(currentSeasonId, { preserveBudgetDraft: true });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Ledger CSV import failed', 'error');
+      }
+    });
   });
 
   // Initial load

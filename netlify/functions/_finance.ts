@@ -33,6 +33,61 @@ export const jsonResponse = (statusCode: number, data: unknown) => ({
   body: JSON.stringify(data),
 });
 
+const RESERVED_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+]);
+
+/** Guard dynamic record keys (duesId, team names) against Object.prototype collisions. */
+export function isSafeRecordKey(key: unknown): key is string {
+  return typeof key === 'string' && key.trim().length > 0 && !RESERVED_OBJECT_KEYS.has(key.trim());
+}
+
+/** Own-property lookup that never matches Object.prototype methods like `toString`. */
+export function getOwnEntry<T>(
+  record: Record<string, T> | undefined | null,
+  key: string
+): T | undefined {
+  if (!record || !isSafeRecordKey(key)) return undefined;
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+/** Safely parse a JSON object request body, returning null if malformed or non-object. */
+export function parseJsonBody(rawBody: string | null | undefined): Record<string, any> | null {
+  try {
+    const parsed = JSON.parse(rawBody || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, any>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve season id/name from seasons-list first, falling back to finance index or persisted
+ * finance doc so cross-season straggler sync still succeeds if a season was deleted from seasons-list.
+ */
+export async function resolveSeasonMeta(
+  seasonId: string,
+  seasons: Season[]
+): Promise<{ id: string; name: string } | null> {
+  const fromList = seasons.find((s) => s.id === seasonId);
+  if (fromList) return { id: fromList.id, name: fromList.name };
+  const index = await loadFinanceIndex();
+  const fromIdx = getOwnEntry(index.seasons, seasonId);
+  if (fromIdx) return { id: fromIdx.seasonId, name: fromIdx.seasonName };
+  const doc = await loadSeasonFinanceDoc(seasonId, { strong: true });
+  if (doc) return { id: doc.seasonId, name: doc.seasonName };
+  return null;
+}
+
 export function financeStore() {
   return getStore({
     name: FINANCE_STORE,

@@ -1,4 +1,4 @@
-import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { currentRole } from './_admin-auth';
@@ -37,13 +37,19 @@ export const handler: Handler = async (
       };
     }
 
-    // Get all players and filter for admins
+    // Get all players with strong consistency so recent role/club-role edits appear immediately
     const playersStore = getStore({
       name: 'players',
       siteID: process.env.SITE_ID || '',
       token: process.env.NETLIFY_AUTH_TOKEN || '',
     });
-    const playersData = await playersStore.get('players-all', { type: 'json' });
+    let playersData: unknown;
+    try {
+      playersData = await playersStore.get('players-all', { type: 'json', consistency: 'strong' });
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'BlobsConsistencyError')) throw err;
+      playersData = await playersStore.get('players-all', { type: 'json' });
+    }
     const players = (playersData as any[]) || [];
 
     // Filter players who have admin or super_admin role

@@ -14,6 +14,7 @@ import {
   loadAllSeasonFinanceDocs,
   loadFinanceIndex,
   loadSeasonsList,
+  parseJsonBody,
   updateSeasonFinanceDoc,
 } from './_finance';
 
@@ -33,8 +34,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(403, { error: 'Forbidden: Finance access required' });
   }
 
+  const body = parseJsonBody(event.body);
+  if (!body) {
+    return jsonResponse(400, { error: 'Invalid JSON request body' });
+  }
+
   try {
-    const body = JSON.parse(event.body || '{}');
     const { seasonId, action } = body;
     if (!seasonId || typeof seasonId !== 'string') {
       return jsonResponse(400, { error: 'seasonId is required' });
@@ -126,11 +131,16 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
             previousSeasonId: doc.previousSeasonId,
             openingBalanceOverrideCents: doc.openingBalanceOverrideCents,
           };
+          const prevDoc = previousSeasonId ? allDocs[previousSeasonId] : undefined;
+          const nextLockedOpening =
+            previousSeasonId && prevDoc?.status === 'closed' && prevDoc.closedClosingBalanceCents != null
+              ? prevDoc.closedClosingBalanceCents
+              : null;
           const next = {
             ...doc,
             previousSeasonId,
             openingBalanceOverrideCents: previousSeasonId ? null : overrideVal,
-            lockedOpeningBalanceCents: null,
+            lockedOpeningBalanceCents: nextLockedOpening,
           };
           return {
             ...next,
@@ -192,6 +202,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         defaultPrev
       );
 
+      await addAuditLog(actor, 'finance_bofa_verified', `Verified BofA balance ${formatCents(balanceCents)} for ${season.name}`, seasonId);
       return jsonResponse(200, { success: true, doc: saved });
     }
 
@@ -206,6 +217,19 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         season.name,
         (doc) => {
           if (doc.status === 'closed') throw new Error('Season is already closed');
+          // Prevent closing a successor season while its linked previous season is still open
+          if (doc.previousSeasonId) {
+            const prevDoc = allDocs[doc.previousSeasonId];
+            if (!prevDoc || prevDoc.status !== 'closed') {
+              const prevName =
+                prevDoc?.seasonName ||
+                seasons.find((s) => s.id === doc.previousSeasonId)?.name ||
+                doc.previousSeasonId;
+              throw new Error(
+                `Cannot close "${season.name}" while linked previous season "${prevName}" is still open. Close "${prevName}" first or unlink carry-forward.`
+              );
+            }
+          }
           const overview = computeSeasonOverview(doc, { ...allDocs, [seasonId]: doc }, teams);
           frozenClosingCents = overview.closingBalanceCents;
           return {
@@ -229,22 +253,25 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         defaultPrev
       );
 
-      // Snapshot lockedOpeningBalanceCents onto any successor season pointing to this season
+      // Snapshot lockedOpeningBalanceCents onto any open successor season still pointing to this season
       const successors = Object.values(allDocs).filter((d) => d.previousSeasonId === seasonId && d.status === 'open');
       for (const succ of successors) {
-        await updateSeasonFinanceDoc(succ.seasonId, succ.seasonName, (d) => ({
-          ...d,
-          lockedOpeningBalanceCents: frozenClosingCents,
-          seasonHistory: [
-            ...d.seasonHistory,
-            {
-              at: now,
-              by: actor,
-              action: 'updated',
-              summary: `Snapshotted opening carry-forward ${formatCents(frozenClosingCents)} from closed season ${season.name}`,
-            },
-          ],
-        }));
+        await updateSeasonFinanceDoc(succ.seasonId, succ.seasonName, (d) => {
+          if (d.previousSeasonId !== seasonId || d.status !== 'open') return null;
+          return {
+            ...d,
+            lockedOpeningBalanceCents: frozenClosingCents,
+            seasonHistory: [
+              ...d.seasonHistory,
+              {
+                at: now,
+                by: actor,
+                action: 'updated',
+                summary: `Snapshotted opening carry-forward ${formatCents(frozenClosingCents)} from closed season ${season.name}`,
+              },
+            ],
+          };
+        });
       }
 
       await addAuditLog(actor, 'finance_season_closed', `Closed finance season ${season.name} at ${formatCents(frozenClosingCents)}`, seasonId);
@@ -292,12 +319,15 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         defaultPrev
       );
 
-      // Clear locked opening snapshot on open successor seasons so they resume live chaining
+      // Clear locked opening snapshot on open successor seasons still pointing to this season so they resume live chaining
       for (const succ of Object.values(allDocs).filter((d) => d.previousSeasonId === seasonId && d.status === 'open')) {
-        await updateSeasonFinanceDoc(succ.seasonId, succ.seasonName, (d) => ({
-          ...d,
-          lockedOpeningBalanceCents: null,
-        }));
+        await updateSeasonFinanceDoc(succ.seasonId, succ.seasonName, (d) => {
+          if (d.previousSeasonId !== seasonId || d.status !== 'open') return null;
+          return {
+            ...d,
+            lockedOpeningBalanceCents: null,
+          };
+        });
       }
 
       await addAuditLog(actor, 'finance_season_unlocked', `Unlocked finance season ${season.name}: ${reason}`, seasonId);
@@ -307,7 +337,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(400, { error: `Unknown action: ${String(action)}` });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Failed to update finance config';
-    const isClientErr = /closed|already|required/i.test(msg);
+    const isClientErr = /closed|open|already|required|cannot/i.test(msg);
     return jsonResponse(isClientErr ? 400 : 500, { error: msg });
   }
 };
