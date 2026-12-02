@@ -70,6 +70,14 @@ export function normalizeTeamKey(teamName: string): string {
   return teamName.trim().toLowerCase().replace(/\s+/g, '');
 }
 
+/**
+ * Build the deterministic role-group ID used for both live resolution and saved
+ * default message templates (`role-templates`).
+ *
+ * Note: per-team IDs (`role:team_captains:<team>`, `role:team_squad:<team>`) are
+ * keyed by normalized team name, so renaming a team in a future season will not
+ * carry over its previously saved template.
+ */
 export function roleGroupIdForRule(rule: NotificationGroupRule): string {
   switch (rule.type) {
     case 'captains_all':
@@ -266,12 +274,13 @@ export function resolveRulePlayerIds(
     }
     case 'team_squad': {
       const targetKey = normalizeTeamKey(rule.teamName);
+      // Include every eligible roster assignment for this team (core and non-core);
+      // players removed from the team roster have their entry deleted.
       return [
         ...new Set(
           coreRoster
             .filter(
               (r) =>
-                r.isCore &&
                 eligibleIds.has(r.playerId) &&
                 normalizeTeamKey(r.teamName) === targetKey
             )
@@ -341,13 +350,13 @@ export function buildRoleBasedGroups(
     );
   }
 
-  // 3. Per-team Squad groups for every team in the active season (core roster isCore)
+  // 3. Per-team Squad groups for every team in the active season (all rostered players, core and non-core)
   for (const team of teams) {
     pushRoleGroup(
       { type: 'team_squad', teamName: team.teamName },
       'team',
       `${team.teamName} Squad`,
-      `Core roster players for ${team.teamName} (${seasonLabel})`
+      `All rostered players for ${team.teamName} (${seasonLabel})`
     );
   }
 

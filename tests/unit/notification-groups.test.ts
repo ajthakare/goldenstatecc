@@ -9,10 +9,14 @@ import type { Handler, HandlerResponse } from '@netlify/functions';
 import type { CoreRosterAssignment, Player, Season } from '../../src/types/player';
 import type { CustomNotificationGroup, NotificationGroup } from '../../src/types/notificationGroup';
 
-// ---- Fake Blobs store with ETags for compare-and-swap ----
+// ---- Fake Blobs store with ETags for compare-and-swap + optional read fault injection ----
 const blobs = new Map<string, { value: string; version: number }>();
+const failReads = new Set<string>();
 const keyOf = (store: string, key: string) => `${store}/${key}`;
 const read = (store: string, key: string) => {
+  if (failReads.has(keyOf(store, key))) {
+    throw new Error(`Simulated Blobs read failure for ${keyOf(store, key)}`);
+  }
   const e = blobs.get(keyOf(store, key));
   return e ? JSON.parse(e.value) : null;
 };
@@ -134,7 +138,8 @@ const ACTIVE_SEASON: Season = {
 const CORE_ROSTER: CoreRosterAssignment[] = [
   { id: 'r1', playerId: 'p-admin', playerName: 'Alex Admin', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
   { id: 'r2', playerId: 'p-vc', playerName: 'Vikram VC', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isViceCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
-  { id: 'r3', playerId: 'p-member', playerName: 'Maya Member', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, createdAt: '', updatedAt: '', updatedBy: '' },
+  { id: 'r3', playerId: 'p-member', playerName: 'Maya Member', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: false, createdAt: '', updatedAt: '', updatedBy: '' },
+  { id: 'r3b', playerId: 'p-inactive', playerName: 'Ian Inactive', teamName: 'Tigers', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: false, createdAt: '', updatedAt: '', updatedBy: '' },
   { id: 'r4', playerId: 'p-super', playerName: 'Sam Super', teamName: 'Bulls', seasonId: 'season-2026', seasonName: '2026 Summer', isCore: true, isCaptain: true, createdAt: '', updatedAt: '', updatedBy: '' },
 ];
 
@@ -162,6 +167,7 @@ const invokeV1 = async (
 
 beforeEach(() => {
   blobs.clear();
+  failReads.clear();
   auditCalls.length = 0;
   webSent.length = 0;
   expoSent.length = 0;
@@ -233,13 +239,14 @@ describe('notificationGroups pure helpers', () => {
     ).toBe(false);
   });
 
-  it('derives live role-based groups including per-team Captain & VC groups, using core roster flags as primary source', () => {
+  it('derives live role-based groups including per-team Captain & VC and full Squad (core + non-core), using roster flags as primary source', () => {
     const roleGroups = buildRoleBasedGroups(PLAYERS, ACTIVE_SEASON, CORE_ROSTER);
     const byId = Object.fromEntries(roleGroups.map((g) => [g.id, g]));
 
     expect(byId['role:captains_all'].playerIds.sort()).toEqual(['p-admin', 'p-super', 'p-vc']);
     expect(byId['role:team_captains:tigers'].playerIds.sort()).toEqual(['p-admin', 'p-vc']);
     expect(byId['role:team_captains:bulls'].playerIds).toEqual(['p-super']);
+    // Tigers Squad includes non-core rostered player p-member (isCore: false) and excludes inactive p-inactive
     expect(byId['role:team_squad:tigers'].playerIds.sort()).toEqual(['p-admin', 'p-member', 'p-vc']);
     expect(byId['role:team_squad:bulls'].playerIds).toEqual(['p-super']);
     expect(byId['role:umpires'].playerIds.sort()).toEqual(['p-super', 'p-vc']);
@@ -515,5 +522,59 @@ describe('push-send with live role-based & custom groups', () => {
     expect((await send({ title: 'Hi', body: 'Test', url: 'https://evil.example', groupIds: ['role:admins'] })).status).toBe(400);
     expect((await send({ title: 'Hi', body: 'Test', url: '/\\evil.com', groupIds: ['role:admins'] })).status).toBe(400);
     expect(webSent).toHaveLength(0);
+  });
+
+  it('delivers team_squad notifications to both core and non-core rostered players', async () => {
+    const res = await send({
+      title: 'Tigers Match',
+      body: 'Arrive 30 min early.',
+      url: '/myfixtures',
+      groupIds: ['role:team_squad:tigers'],
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      sent: 3,
+      total: 3,
+      groups: ['Tigers Squad'],
+    });
+    // Includes p-member (isCore: false), p-admin (isCore: true), and p-vc (isCore: true); excludes p-inactive
+    expect(webSent.map((w) => w.endpoint).sort()).toEqual([
+      'https://push.test/admin',
+      'https://push.test/member',
+    ]);
+    expect(expoSent.map((e) => e.to)).toEqual(['ExponentPushToken[vc_device_111111]']);
+  });
+
+  it('returns 500 instead of 200 "No subscribers found" when players-all or roster read fails', async () => {
+    // Prime admin-auth cache so auth succeeds and the failure happens during live roster context load
+    const warmup = await invokeV1(listGroups, 'GET', cookieFor('p-admin', 'admin'));
+    expect(warmup.statusCode).toBe(200);
+
+    // 1. players-all read error -> 500 on role-group send
+    failReads.add(keyOf('players', 'players-all'));
+    const playersFailRes = await send({
+      title: 'Admins Alert',
+      body: 'Test failure handling',
+      groupIds: ['role:admins'],
+    });
+    expect(playersFailRes.status).toBe(500);
+    expect(webSent).toHaveLength(0);
+    expect(expoSent).toHaveLength(0);
+
+    // Also 500 on notification-groups-list
+    const listFailRes = await invokeV1(listGroups, 'GET', cookieFor('p-admin', 'admin'));
+    expect(listFailRes.statusCode).toBe(500);
+
+    // 2. core-roster read error -> 500 on team squad send
+    failReads.clear();
+    failReads.add(keyOf('core-roster', 'core-roster-season-2026'));
+    const rosterFailRes = await send({
+      title: 'Tigers Alert',
+      body: 'Test roster failure handling',
+      groupIds: ['role:team_squad:tigers'],
+    });
+    expect(rosterFailRes.status).toBe(500);
+    expect(webSent).toHaveLength(0);
+    expect(expoSent).toHaveLength(0);
   });
 });

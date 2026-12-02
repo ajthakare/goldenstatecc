@@ -8,7 +8,11 @@ import {
   resolveGroupRecipients,
 } from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
-import { loadLiveRosterContext, loadNotificationGroups } from './_notification-groups';
+import {
+  loadLivePlayers,
+  loadLiveRosterContext,
+  loadNotificationGroups,
+} from './_notification-groups';
 import { sendPushTo, type PushPayload } from './_push-utils';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -91,7 +95,7 @@ export default async (req: Request, _context: Context) => {
       targetPlayerIds = resolved.playerIds;
       groupNames = resolved.matchedGroups.map((g) => g.name);
     } else if (Array.isArray(body.playerIds)) {
-      const { players } = await loadLiveRosterContext();
+      const players = await loadLivePlayers();
       const eligibleIds =
         players.length > 0 ? new Set(players.filter(isEligiblePlayer).map((p) => p.id)) : null;
       const deduped: string[] = [

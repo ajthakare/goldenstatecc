@@ -1757,7 +1757,10 @@ if (!isAdminUser) return Astro.redirect('/');
 
     $('custom-fields-wrap').hidden = true;
     const banner = $('role-template-banner');
-    banner.textContent = `Default message template for "${group.name}". Members are resolved live from the active season — only this optional template is saved.`;
+    const isTeamRole = group.rule.type === 'team_captains' || group.rule.type === 'team_squad';
+    banner.textContent = isTeamRole
+      ? `Default message template for "${group.name}". Members are resolved live from the active season — only this optional template is saved (tied to the team name, so renaming the team in a future season starts fresh).`
+      : `Default message template for "${group.name}". Members are resolved live from the active season — only this optional template is saved.`;
     banner.hidden = false;
 
     $('editor-title').textContent = `Template for "${group.name}"`;

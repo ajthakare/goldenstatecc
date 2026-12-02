@@ -73,21 +73,36 @@ export interface LiveRosterContext {
 }
 
 /**
- * Load current players, active season setup, and active-season core roster
+ * Load all current players directly from Blobs.
+ * Missing blob (`null`) resolves to `[]`; storage/parse read errors propagate so
+ * callers (e.g. `push-send`) return 5xx instead of silently treating a failed read
+ * as an empty audience.
+ */
+export async function loadLivePlayers(): Promise<Player[]> {
+  const playersStore = getStore({ name: 'players', ...blobStoreOpts() });
+  const playersRaw = await playersStore.get('players-all', { type: 'json' });
+  if (playersRaw !== null && !Array.isArray(playersRaw)) {
+    throw new Error('Unexpected players-all blob payload');
+  }
+  return (playersRaw as Player[] | null) ?? [];
+}
+
+/**
+ * Load current players, active season setup, and active-season roster
  * directly from Blobs so role-based groups always resolve live.
+ * Read errors are NOT swallowed: missing blobs (`null`) default cleanly to empty
+ * lists, while storage/network failures propagate to callers as 5xx.
  */
 export async function loadLiveRosterContext(): Promise<LiveRosterContext> {
   const opts = blobStoreOpts();
-  const playersStore = getStore({ name: 'players', ...opts });
   const seasonsStore = getStore({ name: 'seasons', ...opts });
 
-  const [playersRaw, activeSeasonRaw, seasonsListRaw] = await Promise.all([
-    playersStore.get('players-all', { type: 'json' }).catch(() => null),
-    seasonsStore.get('active-season', { type: 'json' }).catch(() => null),
-    seasonsStore.get('seasons-list', { type: 'json' }).catch(() => null),
+  const [players, activeSeasonRaw, seasonsListRaw] = await Promise.all([
+    loadLivePlayers(),
+    seasonsStore.get('active-season', { type: 'json' }),
+    seasonsStore.get('seasons-list', { type: 'json' }),
   ]);
 
-  const players: Player[] = Array.isArray(playersRaw) ? (playersRaw as Player[]) : [];
   const seasonsList: Season[] = Array.isArray(seasonsListRaw) ? (seasonsListRaw as Season[]) : [];
   const activeSeason: Season | null =
     (activeSeasonRaw as Season | null)?.id
@@ -97,9 +112,10 @@ export async function loadLiveRosterContext(): Promise<LiveRosterContext> {
   let coreRoster: CoreRosterAssignment[] = [];
   if (activeSeason?.id) {
     const rosterStore = getStore({ name: 'core-roster', ...opts });
-    const rosterRaw = await rosterStore
-      .get(`core-roster-${activeSeason.id}`, { type: 'json' })
-      .catch(() => null);
+    const rosterRaw = await rosterStore.get(`core-roster-${activeSeason.id}`, { type: 'json' });
+    if (rosterRaw !== null && !Array.isArray(rosterRaw)) {
+      throw new Error(`Unexpected core-roster-${activeSeason.id} blob payload`);
+    }
     if (Array.isArray(rosterRaw)) coreRoster = rosterRaw as CoreRosterAssignment[];
   }
 
