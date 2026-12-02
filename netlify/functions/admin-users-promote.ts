@@ -1,9 +1,9 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, AdminUser } from '../../src/middleware/auth';
-import { currentRole } from './_admin-auth';
+import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
-import type { Player } from '../../src/types/player';
+import { CLUB_ROLES, type ClubRole, type Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 
 /**
@@ -35,7 +35,13 @@ export const handler: Handler = async (
     }
 
     // Parse request body
-    const { playerId, role } = JSON.parse(event.body || '{}');
+    const { playerId, role, clubRoles } = JSON.parse(event.body || '{}');
+
+    // Validate optional clubRoles
+    const validClubSet = new Set<string>(CLUB_ROLES);
+    const cleanedClubRoles: ClubRole[] | undefined = Array.isArray(clubRoles)
+      ? [...new Set(clubRoles.filter((r): r is ClubRole => typeof r === 'string' && validClubSet.has(r)))]
+      : undefined;
 
     // Validate inputs
     if (!playerId || !role) {
@@ -97,10 +103,14 @@ export const handler: Handler = async (
 
     // Update player record with admin role
     player.role_auth = role;
+    if (cleanedClubRoles !== undefined) {
+      player.clubRoles = cleanedClubRoles;
+    }
     const now = new Date().toISOString();
 
     // Save updated players
     await writePlayers(players);
+    _resetAdminAuthCache();
 
     // Create admin user entry
     const adminStore = getStore({

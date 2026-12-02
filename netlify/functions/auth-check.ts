@@ -60,6 +60,15 @@ export const handler: Handler = async (
     }
 
     // Return user data with role from database (not JWT token)
+    const clubRoles = Array.isArray(player.clubRoles) ? player.clubRoles : [];
+    const isTreasurer = clubRoles.includes('treasurer');
+    const dbRoleAuth = player.role_auth || 'member';
+    const canAccessFinance =
+      (dbRoleAuth === 'super_admin' && session.role === 'super_admin') ||
+      ((dbRoleAuth === 'admin' || dbRoleAuth === 'super_admin') &&
+        (session.role === 'admin' || session.role === 'super_admin') &&
+        isTreasurer);
+
     const userData = {
       id: player.id,
       email: player.email,
@@ -68,7 +77,10 @@ export const handler: Handler = async (
       phone: player.phone,
       usacId: player.usacId,
       role: player.role, // Playing role/position (Batsman, Bowler, etc.)
-      role_auth: player.role_auth || 'member', // Authentication role from database
+      role_auth: dbRoleAuth, // Authentication role from database
+      clubRoles,
+      isTreasurer,
+      canAccessFinance,
       emergencyContactName: player.emergencyContactName,
       emergencyContactNumber: player.emergencyContactNumber,
       jobCompany: player.jobCompany,

@@ -60,6 +60,30 @@ export async function isCurrentSuperAdmin(session: SessionPayload | null): Promi
 }
 
 /**
+ * True if the session holder can access /admin/finance and finance APIs:
+ * either an active super_admin, OR an active admin who currently holds the
+ * 'treasurer' club role in players-all.
+ *
+ * Returns false BEFORE reading Blobs if the token isn't admin/super_admin,
+ * preserving the zero-storage-lookup invariant for member/unauthenticated probes.
+ */
+export async function canAccessFinance(session: SessionPayload | null): Promise<boolean> {
+  if (!session?.userId) return false;
+  if (session.role !== 'admin' && session.role !== 'super_admin') return false;
+
+  const player = (await loadPlayers()).find((p) => p.id === session.userId);
+  if (!player) return false;
+  if (player.registrationStatus && player.registrationStatus !== 'approved') return false;
+
+  const dbRole = (player.role_auth || 'member') as AuthRole;
+  if (dbRole === 'super_admin' && session.role === 'super_admin') return true;
+  if (dbRole === 'admin' || dbRole === 'super_admin') {
+    return (player.clubRoles || []).includes('treasurer');
+  }
+  return false;
+}
+
+/**
  * True if the session holder may still use the members' area: any signed-in
  * role whose account, looked up now in players-all, passes the same rule as
  * login (exists, has a login, not pending, rejected or suspended). Without

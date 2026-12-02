@@ -23,6 +23,7 @@ const STORES = [
   'password-reset-requests',
   'push-subscriptions',
   'submission-metadata',
+  'finance',
 ];
 
 const BACKUP_REPO = 'ajthakare/goldenstatecc-backups';

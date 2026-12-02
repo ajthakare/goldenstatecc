@@ -62,11 +62,19 @@ export const handler: Handler = async (
     }
 
     // Return users without password hashes
-    const safeUsers = adminPlayers.map((player: any) => ({
-      username: player.email,
-      role: player.role_auth,
-      createdAt: player.createdAt || player.dateJoined,
-    }));
+    const safeUsers = adminPlayers.map((player: any) => {
+      const clubRoles = Array.isArray(player.clubRoles) ? player.clubRoles : [];
+      return {
+        id: player.id,
+        firstName: player.firstName || '',
+        lastName: player.lastName || '',
+        username: player.email,
+        role: player.role_auth,
+        clubRoles,
+        isTreasurer: clubRoles.includes('treasurer'),
+        createdAt: player.createdAt || player.dateJoined,
+      };
+    });
 
     return {
       statusCode: 200,
