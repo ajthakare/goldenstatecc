@@ -548,19 +548,72 @@ describe('CSV import preview parsers & exporters', () => {
     expect(rows[2]).toMatchObject({ matchedPlayerId: null, tier: 'part_time' });
   });
 
-  it('parses Ledger CSV with category normalization and DD/MM/YYYY dates', () => {
+  it('keeps explicit Full Time partial payments as full_time and flags duplicate player names as ambiguous', () => {
+    const players = [
+      { id: 'r1', firstName: 'Ravi', lastName: 'Kumar' },
+      { id: 'd1', firstName: 'Dhruv', lastName: 'Patel' },
+      { id: 'd2', firstName: 'Dhruv', lastName: 'Patel' },
+    ] as Player[];
+    const csv = [
+      'Player Name,Full/Part Time,Amount Collected',
+      'Ravi Kumar,Full Time,$100',
+      'Dhruv Patel,Full Time,$250',
+    ].join('\n');
+
+    const { rows, warnings } = parseDuesCsvPreview(csv, players, {
+      fullTimeFeeCents: 25000,
+      partTimeGameFeeCents: 2500,
+    });
+    expect(rows).toHaveLength(2);
+    // Explicit Full Time + $100 stays full_time with $250 expected (partial), NOT concession
+    expect(rows[0]).toMatchObject({
+      matchedPlayerId: 'r1',
+      matchConfidence: 'exact',
+      tier: 'full_time',
+      expectedFeeCents: 25000,
+      amountPaidCents: 10000,
+    });
+    // Duplicate Dhruv Patel is flagged ambiguous instead of silently matching the first one
+    expect(rows[1]).toMatchObject({
+      matchedPlayerId: null,
+      matchConfidence: 'ambiguous',
+      candidateIds: ['d1', 'd2'],
+      tier: 'full_time',
+      expectedFeeCents: 25000,
+      amountPaidCents: 25000,
+    });
+    expect(warnings.some((w) => w.includes('Dhruv Patel'))).toBe(true);
+  });
+
+  it('parses Ledger CSV with word-boundary category matching and batch DD/MM vs MM/DD detection', () => {
     const csv = [
       'Date,Description of Expense,Category,Team,Qty,Price Per Unit,Debit,Credit,Remarks',
       '26/10/2026,T40 ground fees,t40 ground fees,bears,2,$164.00,$328.00,,2 games',
+      '05/10/2026,Zeffy donation receipt,,All Teams,,,,$500.00,',
+      '01/11/2026,Sept practice match fees,,All Teams,,,,$180.00,',
+      '28/10/2026,Umpire for regular season game,,Tigers,,,$60.00,,',
       '28/10/2026,Partner teams payment,Anthony,All Teams,,, ,$3000.00,250 * 12',
     ].join('\n');
 
     const res = parseLedgerCsvPreview(csv, ['Tigers', 'Bulls', 'Bears'], '2026-10-01');
-    expect(res.rows).toHaveLength(2);
+    expect(res.rows).toHaveLength(5);
+    // Unambiguous 26/10/2026 in the CSV makes 05/10/2026 -> Oct 5 and 01/11/2026 -> Nov 1 consistently!
     expect(res.rows[0]).toMatchObject({ date: '2026-10-26', type: 'debit', category: 'ground_fees', team: 'Bears', amountCents: 32800 });
-    expect(res.rows[1]).toMatchObject({ date: '2026-10-28', type: 'credit', category: 'ground_sharing', team: 'All Teams', amountCents: 300000 });
-    expect(res.totalDebitsCents).toBe(32800);
-    expect(res.totalCreditsCents).toBe(300000);
+    expect(res.rows[1]).toMatchObject({ date: '2026-10-05', type: 'credit', category: 'other_credit', amountCents: 50000 });
+    expect(res.rows[2]).toMatchObject({ date: '2026-11-01', type: 'credit', category: 'practice_match', amountCents: 18000 });
+    expect(res.rows[3]).toMatchObject({ date: '2026-10-28', type: 'debit', category: 'umpiring_fees', amountCents: 6000 });
+    expect(res.rows[4]).toMatchObject({ date: '2026-10-28', type: 'credit', category: 'ground_sharing', team: 'All Teams', amountCents: 300000 });
+    expect(res.totalDebitsCents).toBe(38800);
+    expect(res.totalCreditsCents).toBe(368000);
+
+    // Purely ambiguous dates default to MM/DD/YYYY with a warning, unless dateOrder: 'dmy' is specified
+    const ambigCsv = 'Date,Description,Debit\n05/10/2026,Match balls,$50\n01/11/2026,Ground fee,$100';
+    const ambigDefault = parseLedgerCsvPreview(ambigCsv, [], '2026-01-01');
+    expect(ambigDefault.rows.map((r) => r.date)).toEqual(['2026-05-10', '2026-01-11']);
+    expect(ambigDefault.warnings.some((w) => w.includes('MM/DD/YYYY'))).toBe(true);
+
+    const ambigDmy = parseLedgerCsvPreview(ambigCsv, [], '2026-01-01', { dateOrder: 'dmy' });
+    expect(ambigDmy.rows.map((r) => r.date)).toEqual(['2026-10-05', '2026-11-01']);
 
     const doc = createEmptySeasonFinanceDoc('s1', 'Test');
     expect(exportLedgerToCsv(doc, 0)).toBe('');

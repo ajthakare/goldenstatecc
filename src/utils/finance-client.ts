@@ -1907,10 +1907,13 @@ export function initFinanceApp(): void {
               .map(
                 (r, idx) => `
               <tr>
-                <td><strong>${esc(r.rawName)}</strong></td>
+                <td>
+                  <strong>${esc(r.rawName)}</strong>
+                  ${r.matchConfidence === 'ambiguous' ? '<span class="fin-badge fin-badge-amber" style="margin-left:6px;">Ambiguous</span>' : ''}
+                </td>
                 <td>
                   <select class="fin-cell-select" data-csv-dmatch="${idx}">
-                    <option value="">— Keep unlinked (${esc(r.rawName)}) —</option>
+                    <option value="">${r.matchConfidence === 'ambiguous' ? `— Select matching player (${r.candidateIds?.length || 2} found) —` : `— Keep unlinked (${esc(r.rawName)}) —`}</option>
                     ${payload!.rosterPlayers.map((p) => `<option value="${esc(p.id)}" ${r.matchedPlayerId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
                   </select>
                 </td>

@@ -80,12 +80,20 @@ export function centsToFixedDollars(cents: number): string {
   return (safe / 100).toFixed(2);
 }
 
-/** Normalize a date string (YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY) to ISO YYYY-MM-DD if valid. */
-export function normalizeIsoDate(input: unknown, fallback?: string): string {
+/**
+ * Normalize a date string (YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY) to ISO YYYY-MM-DD if valid.
+ * Unambiguous slash dates (day > 12) always parse accurately regardless of `dateOrder`.
+ * Ambiguous slash dates (both parts <= 12) follow `opts.dateOrder` (defaults to `'mdy'` US order;
+ * `parseLedgerCsvPreview` auto-detects `'dmy'` across a CSV when any row contains `DD/MM/YYYY` with DD > 12).
+ */
+export function normalizeIsoDate(
+  input: unknown,
+  fallback?: string,
+  opts: { dateOrder?: 'mdy' | 'dmy' } = {}
+): string {
   const raw = String(input ?? '').trim();
   if (!raw) return fallback || '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  // Handle DD/MM/YYYY or MM/DD/YYYY (Google Sheet Expense Tracker uses DD/MM/YYYY like "26/10/2026")
   const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw);
   if (slash) {
     const a = Number(slash[1]);
@@ -99,8 +107,10 @@ export function normalizeIsoDate(input: unknown, fallback?: string): string {
     } else if (b > 12 && a <= 12) {
       month = a;
       day = b;
+    } else if (opts.dateOrder === 'dmy') {
+      day = a;
+      month = b;
     } else {
-      // Default to MM/DD/YYYY for ambiguous US dates
       month = a;
       day = b;
     }
@@ -862,26 +872,28 @@ export function normalizeFinanceCategory(raw: unknown, type: 'debit' | 'credit')
   if ((ALL_FINANCE_CATEGORIES as readonly string[]).includes(s)) return s as FinanceCategory;
 
   if (type === 'credit') {
-    if (s.includes('sponsor')) return 'sponsorship';
-    if (s.includes('anthony') || s.includes('cheetah') || s.includes('ground')) return 'ground_sharing';
-    if (s.includes('pt') || s.includes('part time') || s.includes('part-time')) return 'pt_game_dues';
-    if (s.includes('jersey')) return 'jerseys_merch';
-    if (s.includes('practice')) return 'practice_match';
-    if (s.includes('fee') || s.includes('due') || s.includes('rollover') || s.includes('balance')) return 'late_dues_prior_season';
+    if (/\bsponsor/.test(s)) return 'sponsorship';
+    if (/\b(anthony|cheetah|cheetahs|ground)\b/.test(s)) return 'ground_sharing';
+    if (/\b(pt|part[\s-]*time)\b/.test(s)) return 'pt_game_dues';
+    if (/\b(jersey|jerseys|merch)\b/.test(s)) return 'jerseys_merch';
+    if (/\bpractice\b/.test(s)) return 'practice_match';
+    if (/\b(late\s+due|prior\s+season|rollover|carry[\s-]*forward|due|dues|membership\s+fee|season\s+fee|balance)\b/.test(s)) {
+      return 'late_dues_prior_season';
+    }
     return 'other_credit';
   }
 
-  if (s.includes('anthony')) return 'anthony_upkeep';
-  if (s.includes('ground')) return 'ground_fees';
-  if (s.includes('reg') || s.includes('ncca') && !s.includes('ball')) return 'league_registration';
-  if (s.includes('ball')) return 'balls';
-  if (s.includes('umpir')) return 'umpiring_fees';
-  if (s.includes('lunch')) return 't40_lunch';
-  if (s.includes('outing') || s.includes('auction') || s.includes('food')) return 'team_outing';
-  if (s.includes('practice')) return 'practice_match';
-  if (s.includes('kit') || s.includes('equip')) return 'equipment_kit';
-  if (s.includes('jersey')) return 'jerseys_merch';
-  if (s.includes('legal') || s.includes('banner') || s.includes('non profit') || s.includes('non-profit')) return 'admin_legal';
+  if (/\bumpir/.test(s)) return 'umpiring_fees';
+  if (/\banthony\b/.test(s)) return 'anthony_upkeep';
+  if (/\bground\b/.test(s)) return 'ground_fees';
+  if (/\bball(s)?\b/.test(s)) return 'balls';
+  if (/\bpractice\b/.test(s)) return 'practice_match';
+  if (/\b(registration|reg\.?\s*fee|league\s+fee|ncca)\b/.test(s)) return 'league_registration';
+  if (/\blunch\b/.test(s)) return 't40_lunch';
+  if (/\b(outing|auction|food|dinner|party)\b/.test(s)) return 'team_outing';
+  if (/\b(kit|equip)/.test(s)) return 'equipment_kit';
+  if (/\b(jersey|jerseys|merch)\b/.test(s)) return 'jerseys_merch';
+  if (/\b(legal|banner|non[\s-]*profit|filing|insurance|website|domain|bank\s+fee)\b/.test(s)) return 'admin_legal';
   return 'other_debit';
 }
 
@@ -890,7 +902,8 @@ export interface DuesCsvPreviewRow {
   rawName: string;
   matchedPlayerId: string | null;
   matchedPlayerName: string | null;
-  matchConfidence: 'exact' | 'partial' | 'unmatched';
+  matchConfidence: 'exact' | 'partial' | 'ambiguous' | 'unmatched';
+  candidateIds?: string[];
   tier: DuesTier;
   expectedFeeCents: number;
   amountPaidCents: number;
@@ -902,20 +915,39 @@ export interface DuesCsvPreviewRow {
 export function matchPlayerByName(
   rawName: string,
   players: Player[]
-): { player: Player | null; confidence: 'exact' | 'partial' | 'unmatched' } {
+): {
+  player: Player | null;
+  confidence: 'exact' | 'partial' | 'ambiguous' | 'unmatched';
+  candidateIds?: string[];
+} {
   const norm = normalizeText(rawName.replace(/\(.*?\)/g, ''));
   if (!norm) return { player: null, confidence: 'unmatched' };
 
-  // 1. Exact full-name match
-  for (const p of players) {
-    const full = normalizeText(`${p.firstName} ${p.lastName}`);
-    if (full === norm) return { player: p, confidence: 'exact' };
+  // 1. Exact full-name match (must be unique; duplicate names are flagged ambiguous)
+  const exactMatches = players.filter(
+    (p) => normalizeText(`${p.firstName} ${p.lastName}`) === norm
+  );
+  if (exactMatches.length === 1) return { player: exactMatches[0], confidence: 'exact' };
+  if (exactMatches.length > 1) {
+    return {
+      player: null,
+      confidence: 'ambiguous',
+      candidateIds: exactMatches.map((p) => p.id),
+    };
   }
 
-  // 2. First-name exact match when unambiguous, or startsWith/token match
+  // 2. First-name exact match when unambiguous
   const exactFirst = players.filter((p) => normalizeText(p.firstName) === norm);
   if (exactFirst.length === 1) return { player: exactFirst[0], confidence: 'partial' };
+  if (exactFirst.length > 1) {
+    return {
+      player: null,
+      confidence: 'ambiguous',
+      candidateIds: exactFirst.map((p) => p.id),
+    };
+  }
 
+  // 3. Multi-token startsWith + includes match when unambiguous
   const tokens = norm.split(' ').filter(Boolean);
   if (tokens.length >= 2) {
     const partial = players.filter((p) => {
@@ -923,6 +955,13 @@ export function matchPlayerByName(
       return full.startsWith(tokens[0]) && full.includes(tokens[tokens.length - 1]);
     });
     if (partial.length === 1) return { player: partial[0], confidence: 'partial' };
+    if (partial.length > 1) {
+      return {
+        player: null,
+        confidence: 'ambiguous',
+        candidateIds: partial.map((p) => p.id),
+      };
+    }
   }
 
   return { player: null, confidence: 'unmatched' };
@@ -959,42 +998,78 @@ export function parseDuesCsvPreview(
 
     const paidRaw = pick(raw, ['Fees Paid', 'Paid', 'Paid Status', 'Status']);
     const amountRaw = pick(raw, ['Amount Collected', 'Amount Paid', 'Amount', 'Fees']);
+    const expectedRaw = pick(raw, ['Expected Fee', 'Expected', 'Fee Due']);
     const methodRaw = pick(raw, ['Collected By', 'Method', 'Payment Method']);
     const tierRaw = pick(raw, ['Full/Part Time', 'Tier', 'Type', 'Membership']);
     const comments = pick(raw, ['Comments', 'Notes', 'Remarks']);
 
     const amountPaidCents = Math.max(0, parseDollarsToCents(amountRaw) ?? 0);
+    const explicitExpectedRaw = parseDollarsToCents(expectedRaw);
+    const explicitExpectedCents =
+      explicitExpectedRaw !== null && explicitExpectedRaw >= 0 ? explicitExpectedRaw : null;
     const paidFlag = /^(yes|paid|true|1)$/i.test(paidRaw) || amountPaidCents > 0;
     const commentLower = comments.toLowerCase();
-    const tierLower = tierRaw.toLowerCase();
+    const tierLower = tierRaw.toLowerCase().trim();
 
     let tier: DuesTier = 'full_time';
-    let expectedFeeCents = defaults.fullTimeFeeCents;
+    let expectedFeeCents = explicitExpectedCents ?? defaults.fullTimeFeeCents;
 
-    if (commentLower.includes('sponsor') && (commentLower.includes('waiv') || amountPaidCents === 0)) {
+    const isExplicitPartTime =
+      tierLower === 'part_time' || tierLower === 'pt' || tierLower.includes('part');
+    const isExplicitFullTime =
+      tierLower === 'full_time' || tierLower === 'ft' || tierLower.includes('full');
+    const isExplicitConcession = tierLower === 'concession' || tierLower.includes('concession');
+    const isExplicitSponsorWaiver =
+      tierLower === 'waived_sponsor' || (tierLower.includes('waiv') && tierLower.includes('sponsor'));
+    const isExplicitStudentWaiver =
+      tierLower === 'waived_student' || (tierLower.includes('waiv') && tierLower.includes('student'));
+    const isExplicitNotPlaying = tierLower === 'not_playing' || tierLower.includes('not playing');
+
+    if (
+      isExplicitSponsorWaiver ||
+      (commentLower.includes('sponsor') && (commentLower.includes('waiv') || amountPaidCents === 0))
+    ) {
       tier = 'waived_sponsor';
       expectedFeeCents = 0;
-    } else if (commentLower.includes('student') && (commentLower.includes('waiv') || amountPaidCents === 0 && !tierLower.includes('part'))) {
+    } else if (
+      isExplicitStudentWaiver ||
+      (commentLower.includes('student') &&
+        (commentLower.includes('waiv') || (amountPaidCents === 0 && !isExplicitPartTime)))
+    ) {
       tier = 'waived_student';
       expectedFeeCents = 0;
-    } else if (tierLower.includes('part') || tierLower === 'pt') {
+    } else if (isExplicitNotPlaying) {
+      tier = 'not_playing';
+      expectedFeeCents = 0;
+    } else if (isExplicitPartTime) {
       tier = 'part_time';
       expectedFeeCents = 0;
-    } else if (commentLower.includes('concession') || (paidFlag && amountPaidCents > 0 && amountPaidCents < defaults.fullTimeFeeCents)) {
+    } else if (isExplicitConcession || commentLower.includes('concession')) {
       tier = 'concession';
-      expectedFeeCents = amountPaidCents;
+      expectedFeeCents =
+        explicitExpectedCents ?? (amountPaidCents > 0 ? amountPaidCents : defaults.fullTimeFeeCents);
+    } else if (isExplicitFullTime) {
+      // Honor explicit Full Time tier even when amount paid is less than the full-time default (partial payment)
+      tier = 'full_time';
+      expectedFeeCents = explicitExpectedCents ?? defaults.fullTimeFeeCents;
     } else if (!tierLower && !paidFlag && amountPaidCents === 0) {
       tier = 'part_time';
       expectedFeeCents = 0;
     }
 
     const match = matchPlayerByName(rawName, players);
+    if (match.confidence === 'ambiguous') {
+      warnings.push(
+        `Row ${idx + 2} ("${rawName}"): matched ${match.candidateIds?.length || 2} players — please choose the right player manually.`
+      );
+    }
     rows.push({
       rowNumber: idx + 2,
       rawName,
       matchedPlayerId: match.player?.id ?? null,
       matchedPlayerName: match.player ? `${match.player.firstName} ${match.player.lastName}`.trim() : null,
       matchConfidence: match.confidence,
+      ...(match.candidateIds ? { candidateIds: match.candidateIds } : {}),
       tier,
       expectedFeeCents,
       amountPaidCents,
@@ -1030,7 +1105,8 @@ export interface LedgerCsvPreviewRow {
 export function parseLedgerCsvPreview(
   csvText: string,
   seasonTeams: string[],
-  defaultDate: string
+  defaultDate: string,
+  opts: { dateOrder?: 'mdy' | 'dmy' } = {}
 ): { rows: LedgerCsvPreviewRow[]; warnings: string[]; totalCreditsCents: number; totalDebitsCents: number } {
   const parsed = Papa.parse<Record<string, string>>(csvText, {
     header: true,
@@ -1053,6 +1129,33 @@ export function parseLedgerCsvPreview(
     }
     return '';
   };
+
+  // Auto-detect DD/MM/YYYY vs MM/DD/YYYY across all rows of the CSV when not explicitly specified
+  let inferredDateOrder: 'mdy' | 'dmy' = opts.dateOrder || 'mdy';
+  if (!opts.dateOrder) {
+    let sawDmy = false;
+    let sawMdy = false;
+    let sawAmbiguous = false;
+    for (const raw of parsed.data) {
+      const rawDate = pick(raw, ['Date', 'Date of Expense Report']);
+      const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(rawDate);
+      if (!slash) continue;
+      const a = Number(slash[1]);
+      const b = Number(slash[2]);
+      if (a > 12 && b <= 12) sawDmy = true;
+      else if (b > 12 && a <= 12) sawMdy = true;
+      else if (a !== b) sawAmbiguous = true;
+    }
+    if (sawDmy && !sawMdy) {
+      inferredDateOrder = 'dmy';
+    } else if (sawMdy && !sawDmy) {
+      inferredDateOrder = 'mdy';
+    } else if (sawAmbiguous) {
+      warnings.push(
+        'Ambiguous slash dates (e.g. 05/10/2026) were parsed as MM/DD/YYYY. Review dates below or export as YYYY-MM-DD.'
+      );
+    }
+  }
 
   const matchTeam = (rawTeam: string): string => {
     const trimmed = rawTeam.trim();
@@ -1090,7 +1193,9 @@ export function parseLedgerCsvPreview(
 
     const rawCategory = pick(raw, ['Category', 'Expense Type']) || description;
     const category = normalizeFinanceCategory(rawCategory, type);
-    const date = normalizeIsoDate(pick(raw, ['Date', 'Date of Expense Report']), defaultDate);
+    const date = normalizeIsoDate(pick(raw, ['Date', 'Date of Expense Report']), defaultDate, {
+      dateOrder: inferredDateOrder,
+    });
     const team = matchTeam(pick(raw, ['Team']));
     const qtyRaw = pick(raw, ['Qty', 'Quantity']);
     const qtyNum = qtyRaw ? Number(qtyRaw) : NaN;

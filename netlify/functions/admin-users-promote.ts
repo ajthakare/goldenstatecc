@@ -37,11 +37,29 @@ export const handler: Handler = async (
     // Parse request body
     const { playerId, role, clubRoles } = JSON.parse(event.body || '{}');
 
-    // Validate optional clubRoles
+    // Validate optional clubRoles strictly (reject non-array or unknown role values with 400)
     const validClubSet = new Set<string>(CLUB_ROLES);
-    const cleanedClubRoles: ClubRole[] | undefined = Array.isArray(clubRoles)
-      ? [...new Set(clubRoles.filter((r): r is ClubRole => typeof r === 'string' && validClubSet.has(r)))]
-      : undefined;
+    let cleanedClubRoles: ClubRole[] | undefined;
+    if (clubRoles !== undefined) {
+      if (!Array.isArray(clubRoles)) {
+        return {
+          statusCode: 400,
+          body: JSON.stringify({ error: 'clubRoles must be an array' }),
+        };
+      }
+      cleanedClubRoles = [];
+      for (const r of clubRoles) {
+        if (typeof r !== 'string' || !validClubSet.has(r)) {
+          return {
+            statusCode: 400,
+            body: JSON.stringify({ error: `Invalid club role: ${String(r)}` }),
+          };
+        }
+        if (!cleanedClubRoles.includes(r as ClubRole)) {
+          cleanedClubRoles.push(r as ClubRole);
+        }
+      }
+    }
 
     // Validate inputs
     if (!playerId || !role) {
@@ -101,11 +119,9 @@ export const handler: Handler = async (
       };
     }
 
-    // Update player record with admin role
+    // Update player record with admin role (always replace any stale clubRoles)
     player.role_auth = role;
-    if (cleanedClubRoles !== undefined) {
-      player.clubRoles = cleanedClubRoles;
-    }
+    player.clubRoles = cleanedClubRoles ?? [];
     const now = new Date().toISOString();
 
     // Save updated players

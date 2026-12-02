@@ -248,6 +248,13 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         return jsonResponse(400, { error: 'A void reason is required' });
       }
 
+      let linkedLateDues: {
+        seasonId: string;
+        duesId: string;
+        paymentId: string;
+        amountCents: number;
+      } | null = null;
+
       const saved = await updateSeasonFinanceDoc(
         seasonId,
         season.name,
@@ -256,6 +263,40 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
           const idx = doc.ledger.findIndex((e) => e.id === entryId);
           if (idx === -1) throw new Error('Ledger entry not found');
           const prev = doc.ledger[idx];
+
+          if (action === 'void' && prev.voidedAt) {
+            throw new Error('Ledger entry is already voided');
+          }
+          if (action === 'restore') {
+            if (!prev.voidedAt) {
+              throw new Error('Ledger entry is not voided');
+            }
+            // Enforce the same umpiring double-settle guard on restore as on create
+            if (prev.settledSourceKeys?.length) {
+              const alreadySettled = new Set(
+                doc.ledger
+                  .filter((e) => !e.voidedAt && e.id !== entryId)
+                  .flatMap((e) => e.settledSourceKeys || [])
+              );
+              const dup = prev.settledSourceKeys.find((k) => alreadySettled.has(k));
+              if (dup) {
+                throw new Error(
+                  'Cannot restore: one or more of these umpiring records have already been reimbursed in another entry.'
+                );
+              }
+            }
+          }
+
+          if (prev.sourceClosedSeasonId && prev.sourceDuesId && prev.sourcePaymentId) {
+            linkedLateDues = {
+              seasonId: prev.sourceClosedSeasonId,
+              duesId: prev.sourceDuesId,
+              paymentId: prev.sourcePaymentId,
+              amountCents: prev.amountCents,
+            };
+          } else {
+            linkedLateDues = null;
+          }
 
           const nextEntry: LedgerEntry =
             action === 'void'
@@ -300,6 +341,71 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         },
         defaultPrev
       );
+
+      // Keep closed-season straggler DuesPayment in sync when its auto-posted ledger credit is voided/restored
+      if (linkedLateDues) {
+        const link = linkedLateDues as {
+          seasonId: string;
+          duesId: string;
+          paymentId: string;
+          amountCents: number;
+        };
+        const sourceSeason = seasons.find((s) => s.id === link.seasonId);
+        if (sourceSeason) {
+          await updateSeasonFinanceDoc(
+            sourceSeason.id,
+            sourceSeason.name,
+            (sDoc) => {
+              const rec = sDoc.dues[link.duesId];
+              if (!rec) return sDoc;
+              const pay = rec.payments.find((p) => p.id === link.paymentId);
+              if (!pay) return sDoc;
+              if (action === 'void' && pay.voidedAt) return sDoc;
+              if (action === 'restore' && !pay.voidedAt) return sDoc;
+
+              const nextPayments = rec.payments.map((p) => {
+                if (p.id !== link.paymentId) return p;
+                if (action === 'void') {
+                  return {
+                    ...p,
+                    voidedAt: now,
+                    voidedBy: actor,
+                    voidReason: `Linked ledger credit voided in ${season.name}: ${reason}`,
+                  };
+                }
+                const { voidedAt: _a, voidedBy: _b, voidReason: _r, ...rest } = p;
+                return rest;
+              });
+
+              return {
+                ...sDoc,
+                dues: {
+                  ...sDoc.dues,
+                  [link.duesId]: {
+                    ...rec,
+                    payments: nextPayments,
+                    updatedAt: now,
+                    updatedBy: actor,
+                    history: [
+                      ...(rec.history || []),
+                      {
+                        at: now,
+                        by: actor,
+                        action: action === 'void' ? 'voided' : 'restored',
+                        summary:
+                          action === 'void'
+                            ? `Auto-voided late payment ${formatCents(link.amountCents)} because linked ledger credit in ${season.name} was voided: ${reason}`
+                            : `Auto-restored late payment ${formatCents(link.amountCents)} because linked ledger credit in ${season.name} was restored`,
+                      },
+                    ],
+                  },
+                },
+              };
+            },
+            inferPreviousSeasonId(seasons, sourceSeason.id)
+          );
+        }
+      }
 
       await addAuditLog(actor, `finance_ledger_${action}`, `${action.toUpperCase()} ledger entry ${entryId} (${season.name})`, entryId);
       return jsonResponse(200, { success: true, doc: saved });
@@ -384,6 +490,6 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(400, { error: `Unknown action: ${String(action)}` });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Failed to save ledger entry';
-    return jsonResponse(/closed|not found|already|required|valid/i.test(msg) ? 400 : 500, { error: msg });
+    return jsonResponse(/closed|not found|not voided|already|required|valid/i.test(msg) ? 400 : 500, { error: msg });
   }
 };

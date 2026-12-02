@@ -69,6 +69,9 @@ vi.mock('@netlify/blobs', () => ({
 }));
 
 const { _resetAdminAuthCache } = await import('../../netlify/functions/_admin-auth');
+const { DELETED_FIELDS } = await import('../../netlify/functions/account-delete');
+const { handler: deleteAdminUser } = await import('../../netlify/functions/admin-users-delete');
+const { handler: promoteAdminUser } = await import('../../netlify/functions/admin-users-promote');
 const { handler: updateClubRoles } = await import('../../netlify/functions/admin-users-update-club-roles');
 const { handler: seasonGet } = await import('../../netlify/functions/finance-season-get');
 const { handler: seasonConfig } = await import('../../netlify/functions/finance-season-config');
@@ -449,5 +452,184 @@ describe('Finance V1 & Club Roles Netlify Handlers (End-to-End)', () => {
     });
     expect(superUnlock.status).toBe(200);
     expect(superUnlock.json.doc.status).toBe('open');
+  });
+
+  it('prevents club roles from outliving admin revocation, rejects club roles on members, and validates promote roles strictly', async () => {
+    expect(DELETED_FIELDS).toContain('clubRoles');
+
+    // Assigning club roles to a regular member is rejected with 400
+    const memberRolesRes = await callHandler(updateClubRoles, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { playerId: 'p-ft', clubRoles: ['treasurer'] },
+    });
+    expect(memberRolesRes.status).toBe(400);
+
+    // Promoting with unknown clubRoles is rejected with 400 (instead of silently dropping)
+    const badPromote = await callHandler(promoteAdminUser, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { playerId: 'p-ft', role: 'admin', clubRoles: ['treasurer', 'bogus_role'] },
+    });
+    expect(badPromote.status).toBe(400);
+
+    // Grant Treasurer to admin captain@gscc.org -> Finance access works
+    expect(
+      (
+        await callHandler(updateClubRoles, {
+          method: 'POST',
+          headers: superHeaders,
+          body: { username: 'captain@gscc.org', clubRoles: ['president', 'treasurer'] },
+        })
+      ).status
+    ).toBe(200);
+    expect((await callHandler(seasonGet, { headers: adminHeaders })).status).toBe(200);
+
+    // Revoke admin access -> clears clubRoles too
+    const revokeRes = await callHandler(deleteAdminUser, {
+      method: 'DELETE',
+      headers: superHeaders,
+      body: { username: 'captain@gscc.org' },
+    });
+    expect(revokeRes.status).toBe(200);
+
+    // Re-promote captain@gscc.org WITHOUT clubRoles -> must NOT silently regain Finance access!
+    const rePromote = await callHandler(promoteAdminUser, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { playerId: 'u-admin', role: 'admin' },
+    });
+    expect(rePromote.status).toBe(200);
+    expect((await callHandler(seasonGet, { headers: adminHeaders })).status).toBe(403);
+  });
+
+  it('blocks restoring a voided umpiring reimbursement when the same sourceKey was reimbursed again', async () => {
+    const first = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'create',
+        date: '2026-06-01',
+        type: 'debit',
+        category: 'umpiring_fees',
+        team: 'Tigers',
+        description: 'Reimburse A',
+        amountCents: 6000,
+        settledSourceKeys: ['duty:d1:umpire1'],
+      },
+    });
+    expect(first.status).toBe(200);
+    const entryAId = first.json.entry.id;
+
+    // Void A, then reimburse again as B
+    expect(
+      (
+        await callHandler(ledgerSave, {
+          method: 'POST',
+          headers: superHeaders,
+          body: { seasonId: 'summer-26', action: 'void', entryId: entryAId, reason: 'wrong amount' },
+        })
+      ).status
+    ).toBe(200);
+
+    const second = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'create',
+        date: '2026-06-02',
+        type: 'debit',
+        category: 'umpiring_fees',
+        team: 'Tigers',
+        description: 'Reimburse B',
+        amountCents: 6000,
+        settledSourceKeys: ['duty:d1:umpire1'],
+      },
+    });
+    expect(second.status).toBe(200);
+    const entryBId = second.json.entry.id;
+
+    // Attempting to restore A while B is active must fail with 400!
+    const restoreWhileActive = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'restore', entryId: entryAId },
+    });
+    expect(restoreWhileActive.status).toBe(400);
+
+    // Once B is voided, restoring A succeeds
+    expect(
+      (
+        await callHandler(ledgerSave, {
+          method: 'POST',
+          headers: superHeaders,
+          body: { seasonId: 'summer-26', action: 'void', entryId: entryBId, reason: 'use A instead' },
+        })
+      ).status
+    ).toBe(200);
+    const restoreAfterVoid = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'restore', entryId: entryAId },
+    });
+    expect(restoreAfterVoid.status).toBe(200);
+  });
+
+  it('auto-voids and restores the linked closed-season DuesPayment when a late-dues ledger credit is voided/restored', async () => {
+    await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'populate_roster', mode: 'active' },
+    });
+    await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'close_season' },
+    });
+
+    // Record late straggler payment for p-pt ($25) on closed Summer 2026 -> routes credit into Winter 2026-27
+    const straggler = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'record_payment',
+        duesId: 'p-pt',
+        amountCents: 2500,
+        kind: 'pt_game_fee',
+        date: '2026-11-05',
+        method: 'zelle',
+      },
+    });
+    expect(straggler.status).toBe(200);
+    const ledgerId = straggler.json.doc.dues['p-pt'].payments[0].linkedLedgerEntryId;
+
+    let summerView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
+    expect(summerView.json.duesComputed.find((d: any) => d.id === 'p-pt').status).toBe('settled_later');
+
+    // Void the auto-posted credit directly in Winter 2026-27 ledger -> Summer 2026 p-pt reverts to unpaid!
+    const voidLedger = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'void', entryId: ledgerId, reason: 'bounced transfer' },
+    });
+    expect(voidLedger.status).toBe(200);
+
+    summerView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
+    expect(summerView.json.duesComputed.find((d: any) => d.id === 'p-pt').status).toBe('unpaid');
+    expect(summerView.json.duesComputed.find((d: any) => d.id === 'p-pt').balanceDueCents).toBe(2500);
+
+    // Restoring the ledger credit restores the linked payment back to settled_later!
+    const restoreLedger = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'restore', entryId: ledgerId },
+    });
+    expect(restoreLedger.status).toBe(200);
+
+    summerView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
+    expect(summerView.json.duesComputed.find((d: any) => d.id === 'p-pt').status).toBe('settled_later');
   });
 });

@@ -85,6 +85,15 @@ export const handler: Handler = async (
     }
 
     const target = players[idx];
+    if (target.role_auth !== 'admin' && target.role_auth !== 'super_admin') {
+      return {
+        statusCode: 400,
+        body: JSON.stringify({
+          error: 'Club roles can only be assigned to admin or super_admin users',
+        }),
+      };
+    }
+
     const oldRoles = target.clubRoles || [];
     players[idx] = {
       ...target,
