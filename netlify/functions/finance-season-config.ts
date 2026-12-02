@@ -101,8 +101,11 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
 
     if (action === 'update_chain') {
       const previousSeasonId = body.previousSeasonId ? String(body.previousSeasonId) : null;
+      if (previousSeasonId && !seasons.some((s) => s.id === previousSeasonId)) {
+        return jsonResponse(400, { error: 'Previous season not found' });
+      }
       const index = await loadFinanceIndex();
-      const allDocs = await loadAllSeasonFinanceDocs(seasons, index);
+      const allDocs = await loadAllSeasonFinanceDocs(seasons, index, { strong: true });
       if (wouldCreateSeasonCycle(seasonId, previousSeasonId, allDocs)) {
         return jsonResponse(400, { error: 'Invalid previousSeasonId: would create a circular carry-forward chain' });
       }
@@ -194,7 +197,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
 
     if (action === 'close_season') {
       const index = await loadFinanceIndex();
-      const allDocs = await loadAllSeasonFinanceDocs(seasons, index);
+      const allDocs = await loadAllSeasonFinanceDocs(seasons, index, { strong: true });
       const teams = (season.teams || []).map((t) => t.teamName);
 
       let frozenClosingCents = 0;
@@ -258,7 +261,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       }
 
       const index = await loadFinanceIndex();
-      const allDocs = await loadAllSeasonFinanceDocs(seasons, index);
+      const allDocs = await loadAllSeasonFinanceDocs(seasons, index, { strong: true });
 
       const saved = await updateSeasonFinanceDoc(
         seasonId,

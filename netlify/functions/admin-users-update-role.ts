@@ -1,7 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, AdminUser, AdminRole } from '../../src/middleware/auth';
-import { currentRole } from './_admin-auth';
+import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 
@@ -103,8 +103,9 @@ export const handler: Handler = async (
     players[playerIndex].updatedAt = new Date().toISOString();
     players[playerIndex].updatedBy = session.email || session.username;
 
-    // Save updated players
+    // Save updated players and flush role cache immediately
     await writePlayers(players);
+    _resetAdminAuthCache();
 
     // Also update admin-users store for backwards compatibility
     const adminStore = getStore({

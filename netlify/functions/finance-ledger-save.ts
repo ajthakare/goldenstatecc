@@ -3,6 +3,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import type { LedgerEntry } from '../../src/types/finance';
 import { addAuditLog } from '../../src/utils/auditLog';
 import {
+  computePlayerDuesSummary,
   formatCents,
   isValidFinanceCategory,
   normalizeFinanceCategory,
@@ -13,6 +14,8 @@ import { canAccessFinance } from './_admin-auth';
 import {
   inferPreviousSeasonId,
   jsonResponse,
+  loadSeasonClubContext,
+  loadSeasonFinanceDoc,
   loadSeasonsList,
   updateSeasonFinanceDoc,
 } from './_finance';
@@ -149,6 +152,11 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
           if (idx === -1) throw new Error('Ledger entry not found');
           const prev = doc.ledger[idx];
           if (prev.voidedAt) throw new Error('Cannot edit a voided entry. Restore it first if needed.');
+          if (prev.sourceClosedSeasonId && prev.sourceDuesId && prev.sourcePaymentId) {
+            throw new Error(
+              'Auto-posted late-dues credits cannot be edited directly. Void it and record a new payment from the source season instead.'
+            );
+          }
 
           const type: 'debit' | 'credit' = body.type === 'credit' ? 'credit' : body.type === 'debit' ? 'debit' : prev.type;
           const amountCents =
@@ -246,6 +254,46 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       if (!entryId) return jsonResponse(400, { error: 'entryId is required' });
       if (action === 'void' && !reason) {
         return jsonResponse(400, { error: 'A void reason is required' });
+      }
+
+      // Pre-check on restore: if this is an auto-posted late-dues credit from a closed season,
+      // refuse restoring when the linked player has since paid (or no longer owes this amount)
+      // so restoring an older voided credit can never double-count cash or over-credit dues.
+      if (action === 'restore') {
+        const preDoc = await loadSeasonFinanceDoc(seasonId, { strong: true });
+        const preEntry = preDoc?.ledger.find((e) => e.id === entryId);
+        if (
+          preEntry?.voidedAt &&
+          preEntry.sourceClosedSeasonId &&
+          preEntry.sourceDuesId &&
+          preEntry.sourcePaymentId
+        ) {
+          const sourceDoc = await loadSeasonFinanceDoc(preEntry.sourceClosedSeasonId, { strong: true });
+          const sourceRec = sourceDoc?.dues[preEntry.sourceDuesId];
+          const sourcePay = sourceRec?.payments.find((p) => p.id === preEntry.sourcePaymentId);
+          if (!sourceDoc || !sourceRec || !sourcePay) {
+            return jsonResponse(400, {
+              error: 'Cannot restore late-dues credit: linked source dues record no longer exists.',
+            });
+          }
+          if (!sourcePay.voidedAt) {
+            return jsonResponse(400, {
+              error: 'Cannot restore late-dues credit: linked source payment is already active.',
+            });
+          }
+          const games =
+            sourceRec.tier === 'part_time' && sourceRec.playerId
+              ? (await loadSeasonClubContext(preEntry.sourceClosedSeasonId)).gamesPlayedByPlayer[
+                  sourceRec.playerId
+                ] || 0
+              : 0;
+          const summary = computePlayerDuesSummary(sourceRec, games, sourceDoc.defaults);
+          if (summary.balanceDueCents < preEntry.amountCents) {
+            return jsonResponse(400, {
+              error: `Cannot restore late-dues credit (${formatCents(preEntry.amountCents)}): ${sourceRec.playerName} only has ${formatCents(summary.balanceDueCents)} remaining due in ${sourceDoc.seasonName} (another payment already covers this balance).`,
+            });
+          }
+        }
       }
 
       let linkedLateDues: {
@@ -490,6 +538,6 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(400, { error: `Unknown action: ${String(action)}` });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Failed to save ledger entry';
-    return jsonResponse(/closed|not found|not voided|already|required|valid/i.test(msg) ? 400 : 500, { error: msg });
+    return jsonResponse(/closed|not found|not voided|cannot be edited|already|required|valid/i.test(msg) ? 400 : 500, { error: msg });
   }
 };

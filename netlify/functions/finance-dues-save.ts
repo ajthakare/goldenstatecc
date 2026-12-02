@@ -155,12 +155,26 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       }
 
       const tier = sanitizeTier(body.tier);
-      const rolloverCreditCents = Math.max(0, Math.round(Number(body.rolloverCreditCents) || 0));
-      const ptGameAdjustment = Math.round(Number(body.ptGameAdjustment) || 0);
+      const rawRollover = Number(body.rolloverCreditCents ?? 0);
+      const rawPtAdj = Number(body.ptGameAdjustment ?? 0);
+      if (!Number.isFinite(rawRollover) || !Number.isFinite(rawPtAdj)) {
+        return jsonResponse(400, { error: 'Invalid numeric dues adjustment' });
+      }
+      const rolloverCreditCents = Math.max(0, Math.round(rawRollover));
+      const ptGameAdjustment = Math.round(rawPtAdj);
       const ptRateOverrideCents =
         body.ptRateOverrideCents === null || body.ptRateOverrideCents === undefined || body.ptRateOverrideCents === ''
           ? null
-          : Math.max(0, Math.round(Number(body.ptRateOverrideCents)));
+          : Number.isFinite(Number(body.ptRateOverrideCents))
+            ? Math.max(0, Math.round(Number(body.ptRateOverrideCents)))
+            : null;
+      if (
+        body.expectedFeeCents !== undefined &&
+        body.expectedFeeCents !== null &&
+        !Number.isFinite(Number(body.expectedFeeCents))
+      ) {
+        return jsonResponse(400, { error: 'Invalid expectedFeeCents' });
+      }
 
       const saved = await updateSeasonFinanceDoc(
         seasonId,
@@ -428,6 +442,19 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       const reason = String(body.reason || '').trim();
       if (!duesId || !paymentId || !reason) {
         return jsonResponse(400, { error: 'duesId, paymentId, and reason are required' });
+      }
+
+      // Pre-check: if this is a closed-season straggler payment whose receiving season is now ALSO closed,
+      // refuse voiding so we never mutate a locked successor season's ledger.
+      const preDoc = await loadSeasonFinanceDoc(seasonId, { strong: true });
+      const prePay = preDoc?.dues[duesId]?.payments.find((p) => p.id === paymentId);
+      if (prePay?.settledInSeasonId) {
+        const targetDoc = await loadSeasonFinanceDoc(prePay.settledInSeasonId, { strong: true });
+        if (targetDoc?.status === 'closed') {
+          return jsonResponse(400, {
+            error: `Cannot void late payment: receiving season "${targetDoc.seasonName}" is closed. Unlock it first.`,
+          });
+        }
       }
 
       let linkedToVoid: { seasonId: string; ledgerId: string } | null = null;

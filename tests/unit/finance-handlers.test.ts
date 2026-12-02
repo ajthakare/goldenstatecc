@@ -70,6 +70,8 @@ vi.mock('@netlify/blobs', () => ({
 
 const { _resetAdminAuthCache } = await import('../../netlify/functions/_admin-auth');
 const { DELETED_FIELDS } = await import('../../netlify/functions/account-delete');
+const { handler: authCheck } = await import('../../netlify/functions/auth-check');
+const { handler: playersUpdate } = await import('../../netlify/functions/players-update');
 const { handler: deleteAdminUser } = await import('../../netlify/functions/admin-users-delete');
 const { handler: promoteAdminUser } = await import('../../netlify/functions/admin-users-promote');
 const { handler: updateClubRoles } = await import('../../netlify/functions/admin-users-update-club-roles');
@@ -631,5 +633,143 @@ describe('Finance V1 & Club Roles Netlify Handlers (End-to-End)', () => {
 
     summerView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
     expect(summerView.json.duesComputed.find((d: any) => d.id === 'p-pt').status).toBe('settled_later');
+
+    // Editing an auto-posted late-dues credit directly in the Ledger must be refused (400)
+    const editLinked = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'update', entryId: ledgerId, amountCents: 1000, description: 'Tampered' },
+    });
+    expect(editLinked.status).toBe(400);
+
+    // Void original credit -> player pays again (credit #2) -> restoring original credit #1 MUST fail with 400 (no double-count!)
+    expect(
+      (
+        await callHandler(ledgerSave, {
+          method: 'POST',
+          headers: superHeaders,
+          body: { seasonId: 'winter-26', action: 'void', entryId: ledgerId, reason: 'retry' },
+        })
+      ).status
+    ).toBe(200);
+
+    const straggler2 = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: {
+        seasonId: 'summer-26',
+        action: 'record_payment',
+        duesId: 'p-pt',
+        amountCents: 2500,
+        kind: 'pt_game_fee',
+        date: '2026-11-06',
+        method: 'zelle',
+      },
+    });
+    expect(straggler2.status).toBe(200);
+
+    const doubleRestore = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'restore', entryId: ledgerId },
+    });
+    expect(doubleRestore.status).toBe(400);
+
+    // Verify Winter only has 1 live credit ($25) and Summer p-pt only shows $25 credited
+    const winterAfter = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'winter-26' } });
+    expect(winterAfter.json.overview.otherCreditsCents).toBe(2500);
+    summerView = await callHandler(seasonGet, { headers: superHeaders, query: { seasonId: 'summer-26' } });
+    expect(summerView.json.duesComputed.find((d: any) => d.id === 'p-pt').settledLaterCents).toBe(2500);
+
+    // Close Winter 2026-27 as well -> voiding Summer's straggler payment must now be refused (400) so closed Winter ledger stays immutable
+    expect(
+      (
+        await callHandler(seasonConfig, {
+          method: 'POST',
+          headers: superHeaders,
+          body: { seasonId: 'winter-26', action: 'close_season' },
+        })
+      ).status
+    ).toBe(200);
+    const pay2Id = straggler2.json.doc.dues['p-pt'].payments.find((p: any) => !p.voidedAt).id;
+    const voidAfterTargetClosed = await callHandler(duesSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'void_payment', duesId: 'p-pt', paymentId: pay2Id, reason: 'too late' },
+    });
+    expect(voidAfterTargetClosed.status).toBe(400);
+  });
+
+  it('blocks clubRoles privilege escalation via players-update, gates suspended admins in auth-check, and rejects bogus previousSeasonId', async () => {
+    // Give u-super a second admin who is Treasurer so we can verify plain admin cannot wipe Treasurer roles
+    const rawPlayers = JSON.parse(getBucket('players').get('players-all')!.raw);
+    rawPlayers.push({
+      id: 'u-treas',
+      firstName: 'Real',
+      lastName: 'Treasurer',
+      email: 'treas@gscc.org',
+      role_auth: 'admin',
+      registrationStatus: 'approved',
+      isActive: true,
+      clubRoles: ['treasurer'],
+    });
+    rawPlayers.push({
+      id: 'u-susp-treas',
+      firstName: 'Suspended',
+      lastName: 'Treasurer',
+      email: 'susptreas@gscc.org',
+      role_auth: 'admin',
+      registrationStatus: 'suspended',
+      isActive: false,
+      clubRoles: ['treasurer'],
+    });
+    getBucket('players').set('players-all', { raw: JSON.stringify(rawPlayers), etag: 'e-extra' });
+    _resetAdminAuthCache();
+
+    // 1. Plain admin tries to grant themselves treasurer via players-update -> stripped, Finance stays 403!
+    const selfEsc = await callHandler(playersUpdate, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: { id: 'u-admin', clubRoles: ['treasurer'] },
+    });
+    expect(selfEsc.status).toBe(200);
+    expect(selfEsc.json.data.clubRoles || []).toEqual([]);
+    _resetAdminAuthCache();
+    expect((await callHandler(seasonGet, { headers: adminHeaders })).status).toBe(403);
+
+    // 2. Plain admin tries to strip the real Treasurer's clubRoles -> preserved!
+    const wipeTreas = await callHandler(playersUpdate, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: { id: 'u-treas', clubRoles: [] },
+    });
+    expect(wipeTreas.status).toBe(200);
+    expect(wipeTreas.json.data.clubRoles).toEqual(['treasurer']);
+
+    // 3. Plain admin tries to inject bogus clubRoles onto a member -> ignored!
+    const memberInject = await callHandler(playersUpdate, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: { id: 'p-ft', clubRoles: ['treasurer', 'bogus'] },
+    });
+    expect(memberInject.status).toBe(200);
+    expect(memberInject.json.data.clubRoles).toBeUndefined();
+
+    // 4. auth-check returns canAccessFinance: false for a suspended admin holding treasurer role
+    const suspCheck = await callHandler(authCheck, {
+      method: 'GET',
+      headers: cookie('u-susp-treas', 'susptreas@gscc.org', 'admin'),
+    });
+    expect(suspCheck.status).toBe(200);
+    expect(suspCheck.json.user.canAccessFinance).toBe(false);
+    expect(suspCheck.json.user.isTreasurer).toBe(false);
+
+    // 5. Bogus previousSeasonId on update_chain is rejected with 400
+    const badPrev = await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'update_chain', previousSeasonId: 'nonexistent-season' },
+    });
+    expect(badPrev.status).toBe(400);
   });
 });

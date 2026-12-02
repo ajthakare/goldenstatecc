@@ -32,7 +32,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     }
 
     const [{ seasons }, index] = await Promise.all([loadSeasonsList(), loadFinanceIndex()]);
-    const allDocsById = await loadAllSeasonFinanceDocs(seasons, index);
+    const allDocsById = await loadAllSeasonFinanceDocs(seasons, index, { strong: true });
     const allDocs = Object.values(allDocsById);
 
     const report = buildAnnualCashReport(allDocs, calendarYear);

@@ -56,7 +56,7 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
       seasons[0];
 
     const [allDocsById, clubCtx] = await Promise.all([
-      loadAllSeasonFinanceDocs(seasons, index),
+      loadAllSeasonFinanceDocs(seasons, index, { strong: true }),
       loadSeasonClubContext(selectedSeason.id),
     ]);
 

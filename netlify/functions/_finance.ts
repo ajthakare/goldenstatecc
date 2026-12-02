@@ -100,10 +100,11 @@ export async function loadSeasonFinanceDoc(
 
 export async function loadAllSeasonFinanceDocs(
   seasons: Season[],
-  index: FinanceIndexDoc
+  index: FinanceIndexDoc,
+  opts: { strong?: boolean } = {}
 ): Promise<Record<string, SeasonFinanceDoc>> {
   const seasonIds = [...new Set([...seasons.map((s) => s.id), ...Object.keys(index.seasons || {})])];
-  const docs = await Promise.all(seasonIds.map((id) => loadSeasonFinanceDoc(id)));
+  const docs = await Promise.all(seasonIds.map((id) => loadSeasonFinanceDoc(id, opts)));
   const map: Record<string, SeasonFinanceDoc> = {};
   seasonIds.forEach((id, i) => {
     if (docs[i]) map[id] = docs[i]!;
