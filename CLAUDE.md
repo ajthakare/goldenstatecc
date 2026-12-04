@@ -470,6 +470,8 @@ touch local-debug/scripts/check-data-integrity.js
 - Build command: `npm run build`
 - Publish directory: `dist`
 
+**Production deploys are opt-in:** each one costs 15 Netlify credits, so a merge to `main` only deploys when its commit message contains `[deploy]` (put it in the PR title). That deploy ships everything merged since the last one. Otherwise use Deploys → Trigger deploy in Netlify. The rule is the `[context.production] ignore` command in `netlify.toml`; deploy previews are free and unaffected.
+
 **Environment Variables:**
 - `SESSION_SECRET` - Signs session cookies (generate with `docs/scripts/generate-session-secret.cjs`)
 - `SITE_ID`, `NETLIFY_AUTH_TOKEN` - Netlify Blobs access (every store)
