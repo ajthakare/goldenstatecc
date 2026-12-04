@@ -6,6 +6,14 @@
 [build.environment]
   NODE_VERSION = "20"
 
+# Production deploys cost 15 Netlify credits each, so merging to main does NOT
+# deploy by default. A production build runs only when the latest commit
+# message contains [deploy] (put it in the PR title; GitHub's merge commit
+# includes it). Ships everything merged to main so far. Deploy previews are
+# free and unaffected. Ignore command: exit 0 = skip build, exit 1 = build.
+[context.production]
+  ignore = "git log -1 --format=%B | grep -qi '\\[deploy\\]' && exit 1 || exit 0"
+
 # Function configuration
 [functions]
   node_bundler = "esbuild"
