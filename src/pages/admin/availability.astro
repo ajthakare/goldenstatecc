@@ -335,12 +335,8 @@ if (!isAdminUser) {
         </button>
       </div>
 
-      <div style="padding: 1.5rem;">
-        <textarea
-          id="announcement-text"
-          readonly
-          style="width: 100%; min-height: 500px; padding: 1rem; border: 2px solid #d1d5db; border-radius: 8px; font-family: monospace; font-size: 0.875rem; line-height: 1.6; resize: vertical;"
-        ></textarea>
+      <div class="announcement-body">
+        <textarea id="announcement-text" readonly></textarea>
       </div>
 
       <div class="modal-footer">
@@ -375,6 +371,51 @@ if (!isAdminUser) {
 
   #announcement-modal.modal[style*="display: flex"] {
     display: flex !important;
+  }
+
+  /* Fit the visible screen: the message shrinks, header and Copy button stay on screen.
+     The modal is moved to <body> on load, so the PWA bottom nav can't cover it. */
+  #announcement-modal.modal {
+    padding: max(0.75rem, env(safe-area-inset-top)) 0.75rem max(0.75rem, env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  #announcement-modal .modal-content {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 800px;
+    max-height: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+
+  #announcement-modal .modal-header,
+  #announcement-modal .modal-footer {
+    flex-shrink: 0;
+  }
+
+  #announcement-modal .announcement-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 1rem 1.25rem;
+  }
+
+  #announcement-text {
+    flex: 1 1 500px;
+    min-height: 120px;
+    width: 100%;
+    padding: 1rem;
+    border: 2px solid #d1d5db;
+    border-radius: 8px;
+    font-family: monospace;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    resize: none;
+    overscroll-behavior: contain;
   }
 
   @media (display-mode: standalone) {
@@ -2669,6 +2710,11 @@ Please let the captain know if you need an extra colored jersey.`;
 
   // Close announcement modal on outside click
   const announcementModal = document.getElementById('announcement-modal');
+  // In the admin app, .main-content is position: fixed, so a modal inside it can't rise
+  // above the bottom nav. Moving it to <body> puts it on top of everything.
+  if (announcementModal && announcementModal.parentElement !== document.body) {
+    document.body.appendChild(announcementModal);
+  }
   announcementModal?.addEventListener('click', (e) => {
     if (e.target === announcementModal) {
       closeAnnouncementModal();
