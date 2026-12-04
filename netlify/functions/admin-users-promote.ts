@@ -1,9 +1,9 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, AdminUser } from '../../src/middleware/auth';
-import { currentRole } from './_admin-auth';
+import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
-import type { Player } from '../../src/types/player';
+import { CLUB_ROLES, type ClubRole, type Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 
 /**
@@ -35,7 +35,31 @@ export const handler: Handler = async (
     }
 
     // Parse request body
-    const { playerId, role } = JSON.parse(event.body || '{}');
+    const { playerId, role, clubRoles } = JSON.parse(event.body || '{}');
+
+    // Validate optional clubRoles strictly (reject non-array or unknown role values with 400)
+    const validClubSet = new Set<string>(CLUB_ROLES);
+    let cleanedClubRoles: ClubRole[] | undefined;
+    if (clubRoles !== undefined) {
+      if (!Array.isArray(clubRoles)) {
+        return {
+          statusCode: 400,
+          body: JSON.stringify({ error: 'clubRoles must be an array' }),
+        };
+      }
+      cleanedClubRoles = [];
+      for (const r of clubRoles) {
+        if (typeof r !== 'string' || !validClubSet.has(r)) {
+          return {
+            statusCode: 400,
+            body: JSON.stringify({ error: `Invalid club role: ${String(r)}` }),
+          };
+        }
+        if (!cleanedClubRoles.includes(r as ClubRole)) {
+          cleanedClubRoles.push(r as ClubRole);
+        }
+      }
+    }
 
     // Validate inputs
     if (!playerId || !role) {
@@ -95,12 +119,14 @@ export const handler: Handler = async (
       };
     }
 
-    // Update player record with admin role
+    // Update player record with admin role (always replace any stale clubRoles)
     player.role_auth = role;
+    player.clubRoles = cleanedClubRoles ?? [];
     const now = new Date().toISOString();
 
     // Save updated players
     await writePlayers(players);
+    _resetAdminAuthCache();
 
     // Create admin user entry
     const adminStore = getStore({

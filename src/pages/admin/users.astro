@@ -2,6 +2,7 @@
 export const prerender = false;
 
 import AdminLayout from '../../layouts/AdminLayout.astro';
+import { CLUB_ROLES, CLUB_ROLE_LABELS } from '../../types/player';
 
 // Check authentication
 const cookieHeader = Astro.request.headers.get('cookie');
@@ -104,6 +105,19 @@ if (!isSuperAdmin) {
                 </div>
               </div>
 
+              <div class="form-group">
+                <label class="form-label">Club / Governance Roles (Optional — Multi-Select)</label>
+                <div class="club-roles-checkboxes" id="promote-club-roles">
+                  {CLUB_ROLES.map((roleKey) => (
+                    <label class:list={['club-role-option', { 'club-role-treasurer': roleKey === 'treasurer' }]}>
+                      <input type="checkbox" name="clubRoles" value={roleKey} />
+                      <span>{CLUB_ROLE_LABELS[roleKey]}</span>
+                    </label>
+                  ))}
+                </div>
+                <p class="form-hint">Assigning <strong>Treasurer</strong> grants access to <code>/admin/finance</code>. Super Admins always have Finance access.</p>
+              </div>
+
               <div id="add-user-error" class="alert alert-error" style="display: none;">
                 <span id="add-user-error-text"></span>
               </div>
@@ -144,7 +158,8 @@ if (!isSuperAdmin) {
                   <thead>
                     <tr>
                       <th>Username</th>
-                      <th>Role</th>
+                      <th>Admin Role</th>
+                      <th>Club Roles</th>
                       <th>Created At</th>
                       <th>Actions</th>
                     </tr>
@@ -326,10 +341,41 @@ if (!isSuperAdmin) {
             </div>
           </div>
         </div>
+
+        <!-- Edit Club Roles Modal -->
+        <div id="club-roles-modal" class="modal" style="display: none;">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h2>Edit Club / Governance Roles</h2>
+              <button type="button" class="modal-close" onclick="closeClubRolesModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+              <p id="club-roles-target-label" style="margin-bottom: 12px; font-weight: 600;"></p>
+              <form id="club-roles-form" class="form">
+                <div class="club-roles-checkboxes" id="modal-club-roles-list">
+                  {CLUB_ROLES.map((roleKey) => (
+                    <label class:list={['club-role-option', { 'club-role-treasurer': roleKey === 'treasurer' }]}>
+                      <input type="checkbox" name="modalClubRoles" value={roleKey} />
+                      <span>{CLUB_ROLE_LABELS[roleKey]}</span>
+                    </label>
+                  ))}
+                </div>
+                <p class="form-hint" style="margin-top: 8px;">One person can hold multiple roles. Assigning <strong>Treasurer</strong> immediately unlocks <code>/admin/finance</code> for this admin.</p>
+                <div id="club-roles-error" class="alert alert-error" style="display: none; margin-top: 12px;">
+                  <span id="club-roles-error-text"></span>
+                </div>
+                <div class="modal-actions" style="display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 16px;">
+                  <button type="button" class="btn-secondary" onclick="closeClubRolesModal()">Cancel</button>
+                  <button type="submit" id="save-club-roles-btn" class="btn-primary">Save Club Roles</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
   </div>
 </AdminLayout>
 
-<script define:vars={{ currentUsername: userEmail, isSuperAdmin: isSuperAdmin }}>
+<script define:vars={{ currentUsername: userEmail, isSuperAdmin: isSuperAdmin, clubRoleLabels: CLUB_ROLE_LABELS }}>
   // Admin User Management (super admin only)
   if (isSuperAdmin) {
     // Tab switching
@@ -405,6 +451,14 @@ if (!isSuperAdmin) {
       }
     }
 
+    const escHtml = (str) =>
+      String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
     function renderUsers() {
       usersTbody.innerHTML = '';
 
@@ -416,29 +470,45 @@ if (!isSuperAdmin) {
         const isCurrentUser = user.username === currentUsername;
         const isOnlyUser = users.length === 1;
         const userRole = user.role || (user.username === 'admin' ? 'super_admin' : 'admin');
+        const roles = Array.isArray(user.clubRoles) ? user.clubRoles : [];
+        const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ');
+        const safeEmail = escHtml(user.username);
+        const safeFullName = escHtml(fullName);
+        const rolesHtml = roles.length
+          ? roles.map((r) => `<span class="club-role-badge ${r === 'treasurer' ? 'is-treasurer' : ''}" title="${r === 'treasurer' ? 'Grants /admin/finance access' : ''}">${escHtml(clubRoleLabels[r] || r)}</span>`).join('')
+          : '<span class="club-role-none">None</span>';
 
         row.innerHTML = `
           <td class="user-username">
-            ${user.username}
-            ${isCurrentUser ? '<span class="user-badge">(You)</span>' : ''}
+            ${fullName ? `<div><strong>${safeFullName}</strong>${isCurrentUser ? ' <span class="user-badge">(You)</span>' : ''}</div><div style="font-size:12px;color:var(--color-text-muted);">${safeEmail}</div>` : `${safeEmail}${isCurrentUser ? ' <span class="user-badge">(You)</span>' : ''}`}
           </td>
           <td class="user-role">
             <select
               class="role-dropdown"
-              data-username="${user.username}"
-              onchange="updateUserRole('${user.username}', this.value)"
+              data-username="${safeEmail}"
               ${isCurrentUser && userRole === 'super_admin' ? 'disabled' : ''}
             >
               <option value="admin" ${userRole === 'admin' ? 'selected' : ''}>Admin</option>
               <option value="super_admin" ${userRole === 'super_admin' ? 'selected' : ''}>Super Admin</option>
             </select>
           </td>
+          <td class="user-club-roles">
+            <div class="club-role-badges">${rolesHtml}</div>
+            <button
+              type="button"
+              data-edit-club-roles="${safeEmail}"
+              class="btn-edit-roles"
+            >
+              Edit Roles
+            </button>
+          </td>
           <td class="user-date">
-            ${formattedDate}
+            ${escHtml(formattedDate)}
           </td>
           <td>
             <button
-              onclick="deleteUser('${user.username}')"
+              type="button"
+              data-revoke-user="${safeEmail}"
               class="btn-delete ${isCurrentUser || isOnlyUser ? 'disabled' : ''}"
               ${isCurrentUser || isOnlyUser ? 'disabled' : ''}
               title="${isCurrentUser ? 'Cannot revoke your own access' : isOnlyUser ? 'Cannot revoke the last admin' : 'Revoke admin access'}"
@@ -447,6 +517,16 @@ if (!isSuperAdmin) {
             </button>
           </td>
         `;
+
+        row.querySelector('.role-dropdown')?.addEventListener('change', (ev) => {
+          updateUserRole(user.username, ev.target.value);
+        });
+        row.querySelector('[data-edit-club-roles]')?.addEventListener('click', () => {
+          openClubRolesModal(user.username);
+        });
+        row.querySelector('[data-revoke-user]')?.addEventListener('click', () => {
+          deleteUser(user.username);
+        });
 
         usersTbody.appendChild(row);
       });
@@ -503,8 +583,68 @@ if (!isSuperAdmin) {
       }
     }
 
+    let editingClubRolesUsername = null;
+    const clubRolesModal = document.getElementById('club-roles-modal');
+    const clubRolesTargetLabel = document.getElementById('club-roles-target-label');
+    const clubRolesForm = document.getElementById('club-roles-form');
+    const clubRolesError = document.getElementById('club-roles-error');
+    const clubRolesErrorText = document.getElementById('club-roles-error-text');
+    const saveClubRolesBtn = document.getElementById('save-club-roles-btn');
+
+    function openClubRolesModal(username) {
+      const target = users.find((u) => u.username === username);
+      if (!target) return;
+      editingClubRolesUsername = username;
+      const fullName = [target.firstName, target.lastName].filter(Boolean).join(' ');
+      clubRolesTargetLabel.textContent = fullName ? `${fullName} (${username})` : username;
+      clubRolesError.style.display = 'none';
+
+      const currentRoles = new Set(Array.isArray(target.clubRoles) ? target.clubRoles : []);
+      clubRolesForm.querySelectorAll('input[name="modalClubRoles"]').forEach((cb) => {
+        cb.checked = currentRoles.has(cb.value);
+      });
+      clubRolesModal.style.display = 'flex';
+    }
+
+    function closeClubRolesModal() {
+      clubRolesModal.style.display = 'none';
+      editingClubRolesUsername = null;
+    }
+
+    clubRolesForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!editingClubRolesUsername) return;
+      clubRolesError.style.display = 'none';
+      const selected = Array.from(
+        clubRolesForm.querySelectorAll('input[name="modalClubRoles"]:checked')
+      ).map((cb) => cb.value);
+
+      saveClubRolesBtn.disabled = true;
+      saveClubRolesBtn.textContent = 'Saving...';
+      try {
+        const res = await fetch('/.netlify/functions/admin-users-update-club-roles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username: editingClubRolesUsername, clubRoles: selected }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to update club roles');
+        closeClubRolesModal();
+        await loadUsers();
+      } catch (err) {
+        clubRolesError.style.display = 'block';
+        clubRolesErrorText.textContent = err instanceof Error ? err.message : 'Unknown error';
+      } finally {
+        saveClubRolesBtn.disabled = false;
+        saveClubRolesBtn.textContent = 'Save Club Roles';
+      }
+    });
+
     window.deleteUser = deleteUser;
     window.updateUserRole = updateUserRole;
+    window.openClubRolesModal = openClubRolesModal;
+    window.closeClubRolesModal = closeClubRolesModal;
 
     // Load members for admin promotion dropdown
     async function loadMembersForPromotion() {
@@ -573,6 +713,7 @@ if (!isSuperAdmin) {
       const formData = new FormData(addUserForm);
       const playerId = formData.get('playerId');
       const role = formData.get('role');
+      const clubRoles = formData.getAll('clubRoles');
 
       if (!playerId) {
         addUserError.style.display = 'block';
@@ -589,7 +730,7 @@ if (!isSuperAdmin) {
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ playerId, role }),
+          body: JSON.stringify({ playerId, role, clubRoles }),
           credentials: 'same-origin'
         });
 
@@ -1772,5 +1913,83 @@ if (!isSuperAdmin) {
     .temp-password-code {
       font-size: 16px;
     }
+  }
+
+  /* Club / Governance Roles */
+  .club-roles-checkboxes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  .club-role-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: #fff;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .club-role-option:hover {
+    border-color: var(--color-primary, #8C1D18);
+  }
+
+  .club-role-option.club-role-treasurer {
+    border-color: #C9A227;
+    background: #FFFBEB;
+  }
+
+  .club-role-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+
+  .club-role-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #f3f4f6;
+    color: #374151;
+    border: 1px solid #e5e7eb;
+  }
+
+  .club-role-badge.is-treasurer {
+    background: #FEF3C7;
+    color: #8C1D18;
+    border-color: #C9A227;
+  }
+
+  .club-role-none {
+    font-size: 12px;
+    color: var(--color-text-muted);
+    font-style: italic;
+  }
+
+  .btn-edit-roles {
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: #fff;
+    color: var(--color-text-body);
+    cursor: pointer;
+  }
+
+  .btn-edit-roles:hover {
+    border-color: var(--color-primary, #8C1D18);
+    color: var(--color-primary, #8C1D18);
   }
 </style>

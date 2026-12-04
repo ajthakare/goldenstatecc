@@ -56,8 +56,8 @@ export const handler: Handler = async (
     // Account and security fields are managed by their own endpoints (login,
     // registration approval, admin-users-*), never through a generic update
     const PROTECTED_FIELDS = [
-      'passwordHash', 'hasPassword', 'role_auth', 'registrationStatus', 'registeredAt',
-      'approvedAt', 'approvedBy', 'lastLogin', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy',
+      'passwordHash', 'hasPassword', 'role_auth', 'clubRoles', 'registrationStatus', 'registeredAt',
+      'approvedAt', 'approvedBy', 'accountDeletedAt', 'lastLogin', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy',
     ];
     for (const field of PROTECTED_FIELDS) delete updates[field];
 

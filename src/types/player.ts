@@ -76,6 +76,7 @@ export interface Player {
   passwordHash?: string;         // bcrypt hash (only for members)
   registrationStatus?: 'pending' | 'approved' | 'rejected' | 'suspended';
   role_auth?: 'super_admin' | 'admin' | 'member';  // Authentication role
+  clubRoles?: ClubRole[];        // Club / governance roles (Treasurer grants /admin/finance access)
   registeredAt?: string;         // When member registered (ISO date)
   approvedAt?: string;           // When super admin approved (ISO date)
   approvedBy?: string;           // Super admin username who approved
@@ -146,6 +147,29 @@ export const PLAYER_ROLES = [
 ] as const;
 
 export type PlayerRole = typeof PLAYER_ROLES[number];
+
+// Club / Governance roles (multi-select per person, managed by super admins in /admin/users)
+export const CLUB_ROLES = [
+  'president',
+  'general_secretary',
+  'treasurer',
+  'social_media',
+  'logistics',
+  'membership_officer',
+  'bod',
+] as const;
+
+export type ClubRole = typeof CLUB_ROLES[number];
+
+export const CLUB_ROLE_LABELS: Record<ClubRole, string> = {
+  president: 'President',
+  general_secretary: 'General Secretary',
+  treasurer: 'Treasurer',
+  social_media: 'Social Media Manager',
+  logistics: 'Logistics Manager',
+  membership_officer: 'Membership Officer',
+  bod: 'BOD (Board of Director)',
+};
 
 // ============================================================================
 // Core Roster Management (Team Assignments)

@@ -1,0 +1,1315 @@
+---
+export const prerender = false;
+
+import AdminLayout from '../../layouts/AdminLayout.astro';
+
+const cookieHeader = Astro.request.headers.get('cookie');
+let authenticated = false;
+let username = '';
+let userRole: 'super_admin' | 'admin' = 'admin';
+let canAccessFinance = false;
+
+if (cookieHeader) {
+  try {
+    const response = await fetch(`${Astro.url.origin}/.netlify/functions/auth-check`, {
+      headers: { cookie: cookieHeader },
+    });
+    const data = await response.json();
+    authenticated = !!data.authenticated;
+    username = data.user?.firstName || data.user?.username || '';
+    userRole = data.user?.role_auth === 'super_admin' ? 'super_admin' : 'admin';
+    canAccessFinance = !!data.user?.canAccessFinance;
+  } catch {
+    authenticated = false;
+  }
+}
+
+if (!authenticated) {
+  return Astro.redirect('/admin/login');
+}
+
+// Strict Finance gate: Super Admin or Admin holding the Treasurer club role only.
+if (!canAccessFinance) {
+  return Astro.redirect('/admin/availability');
+}
+---
+
+<AdminLayout
+  title="Finance - GSCC Admin"
+  username={username}
+  userRole={userRole}
+  canAccessFinance={true}
+  activePage="finance"
+>
+  <div id="finance-app" class="fin-page">
+    <!-- Top Header & Season Switcher -->
+    <div class="fin-header">
+      <div>
+        <h1 class="page-title">Club Finance</h1>
+        <p class="page-description">Single BofA cash chain, pre-season budgets, member dues, and 501(c)(3) cash-basis reporting.</p>
+      </div>
+      <div class="fin-header-controls">
+        <div class="fin-season-wrap">
+          <select id="fin-season-select" class="form-input fin-season-select" aria-label="Select Season"></select>
+          <span id="fin-status-badge" class="fin-status-pill is-open">Open</span>
+        </div>
+        <button type="button" id="fin-annual-btn" class="btn-secondary">
+          Annual / 501(c)(3) Report
+        </button>
+      </div>
+    </div>
+
+    <div id="fin-loading" class="fin-loading">
+      <div class="spinner"></div>
+      <p>Loading club finances…</p>
+    </div>
+
+    <div id="fin-empty" class="card" style="display: none; text-align: center; padding: 40px;">
+      <h3>No Seasons Found</h3>
+      <p class="fin-muted">Create a season in <a href="/admin/seasons">Manage Seasons</a> first to track finances.</p>
+    </div>
+
+    <div id="fin-content" style="display: none;">
+      <!-- Closed season info banner -->
+      <div id="fin-closed-banner" class="fin-closed-banner" style="display: none;"></div>
+
+      <!-- 6-Card Live KPI Strip -->
+      <div id="fin-kpi-strip" class="fin-kpi-strip"></div>
+
+      <!-- 4 V1 Tabs -->
+      <div class="fin-tabs" role="tablist">
+        <button type="button" class="fin-tab-btn active" data-tab="overview">1. Overview &amp; P&amp;L</button>
+        <button type="button" class="fin-tab-btn" data-tab="budget">2. Budget Planner</button>
+        <button type="button" class="fin-tab-btn" data-tab="dues">3. Season Dues</button>
+        <button type="button" class="fin-tab-btn" data-tab="ledger">4. Season Ledger</button>
+      </div>
+
+      <!-- ================================================================== -->
+      <!-- TAB 1: Overview & P&L                                              -->
+      <!-- ================================================================== -->
+      <section id="fin-panel-overview" class="fin-tab-panel active">
+        <div class="fin-overview-grid">
+          <!-- Carry-Forward Chain -->
+          <div class="card fin-card">
+            <h2 class="fin-card-title">Carry-Forward Chain</h2>
+            <p class="fin-muted" style="margin:0 0 12px;">Link to the prior season so the Opening Carry-Forward chains automatically without manual drift.</p>
+            <div class="fin-form-row">
+              <label class="form-label" for="fin-prev-season">Previous Season</label>
+              <select id="fin-prev-season" class="form-input"></select>
+            </div>
+            <div id="fin-opening-override-wrap" class="fin-form-row" style="margin-top:10px;">
+              <label class="form-label" for="fin-opening-override">Manual Opening Balance ($)</label>
+              <input id="fin-opening-override" type="number" step="0.01" class="form-input" placeholder="e.g. 9800.00" />
+            </div>
+            <div style="margin-top:12px;">
+              <button type="button" id="fin-save-chain-btn" class="btn-secondary">Save Carry-Forward</button>
+            </div>
+          </div>
+
+          <!-- BofA Verification Checkpoint -->
+          <div class="card fin-card">
+            <h2 class="fin-card-title">BofA Reconciliation Checkpoint</h2>
+            <div id="fin-bofa-status" style="margin-bottom:12px;"></div>
+            <form id="fin-bofa-form" class="fin-inline-form">
+              <input id="fin-bofa-amount" type="number" step="0.01" class="form-input" placeholder="BofA Balance ($)" required />
+              <input id="fin-bofa-date" type="date" class="form-input" required />
+              <input id="fin-bofa-note" type="text" class="form-input" placeholder="Note (optional)" />
+              <button type="submit" class="btn-secondary">Verify</button>
+            </form>
+          </div>
+
+          <!-- Season Lock & Exports -->
+          <div class="card fin-card">
+            <h2 class="fin-card-title">Season Lock &amp; Board Exports</h2>
+            <div id="fin-lock-area" style="margin-bottom:14px;"></div>
+            <div class="fin-btn-row">
+              <button type="button" id="fin-export-statement-btn" class="btn-secondary">Export Statement CSV</button>
+              <button type="button" id="fin-export-ledger-overview-btn" class="btn-secondary">Export Ledger CSV</button>
+              <button type="button" id="fin-season-history-btn" class="btn-secondary">Audit History</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Category P&L + Budget vs Actual -->
+        <div class="card fin-card" style="margin-top:18px;">
+          <h2 class="fin-card-title">Category P&amp;L &amp; Budget vs. Actual</h2>
+          <div class="fin-table-wrap">
+            <table class="fin-table">
+              <thead>
+                <tr>
+                  <th style="width:90px;">Type</th>
+                  <th>Category</th>
+                  <th class="text-right">Budgeted</th>
+                  <th class="text-right">Actual</th>
+                  <th style="min-width:160px;">Budget Progress</th>
+                </tr>
+              </thead>
+              <tbody id="fin-overview-categories"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="fin-two-col" style="margin-top:18px;">
+          <!-- Event / Project Tag Net Summary -->
+          <div class="card fin-card">
+            <h2 class="fin-card-title">Project &amp; Event Tag Net Summary</h2>
+            <div id="fin-overview-tags"></div>
+          </div>
+
+          <!-- Team Budget vs Actual -->
+          <div class="card fin-card">
+            <h2 class="fin-card-title">Spend vs. Budget by Team</h2>
+            <div class="fin-table-wrap">
+              <table class="fin-table">
+                <thead>
+                  <tr>
+                    <th>Team</th>
+                    <th class="text-right">Budgeted</th>
+                    <th class="text-right">Actual Spend</th>
+                    <th class="text-right">Remaining</th>
+                  </tr>
+                </thead>
+                <tbody id="fin-overview-teams"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 2: Pre-Season Budget Planner                                   -->
+      <!-- ================================================================== -->
+      <section id="fin-panel-budget" class="fin-tab-panel">
+        <div class="card fin-card">
+          <div class="fin-toolbar">
+            <div>
+              <h2 class="fin-card-title" style="margin:0;">Per-Team Pre-Season Expense Matrix</h2>
+              <p class="fin-muted" style="margin:2px 0 0;">Model estimated costs across your season teams, then compare live against actual ledger spend.</p>
+            </div>
+            <div class="fin-btn-row">
+              <select id="fin-budget-clone-select" class="form-input" style="width:auto;"></select>
+              <button type="button" id="fin-budget-clone-btn" class="btn-secondary">Clone</button>
+              <button type="button" id="fin-budget-add-btn" class="btn-secondary">+ Add Line Item</button>
+              <button type="button" id="fin-budget-save-btn" class="btn-primary">Save Budget</button>
+            </div>
+          </div>
+
+          <div class="fin-table-wrap" style="margin-top:14px;">
+            <table class="fin-table">
+              <thead id="fin-budget-thead"></thead>
+              <tbody id="fin-budget-tbody"></tbody>
+              <tfoot id="fin-budget-tfoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="card fin-card" style="margin-top:18px;">
+          <h2 class="fin-card-title">Full-Time Break-Even Fee Calculator</h2>
+          <div class="fin-inline-form" style="margin-bottom:14px;">
+            <div>
+              <label class="form-label" for="fin-budget-sponsor">Expected Sponsorship ($)</label>
+              <input id="fin-budget-sponsor" type="number" step="0.01" min="0" class="form-input" />
+            </div>
+            <div>
+              <label class="form-label" for="fin-budget-carry-offset">Carry-Forward Offset ($)</label>
+              <input id="fin-budget-carry-offset" type="number" step="0.01" min="0" class="form-input" />
+            </div>
+            <div class="fin-breakeven-net">
+              <span class="fin-muted">Net to Collect from Members</span>
+              <strong id="fin-budget-net-collect" style="font-size:20px;color:var(--color-primary,#8C1D18);">$0.00</strong>
+            </div>
+          </div>
+          <div class="fin-table-wrap" style="max-width:460px;">
+            <table class="fin-table">
+              <thead>
+                <tr>
+                  <th>Target Full-Time Count</th>
+                  <th class="text-right">Break-Even Fee / Member</th>
+                </tr>
+              </thead>
+              <tbody id="fin-breakeven-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 3: Season Dues                                                 -->
+      <!-- ================================================================== -->
+      <section id="fin-panel-dues" class="fin-tab-panel">
+        <div class="card fin-card">
+          <div class="fin-toolbar">
+            <div class="fin-defaults-bar">
+              <label class="fin-inline-label">FT Default ($) <input id="fin-default-ft" type="number" step="0.01" min="0" class="form-input fin-input-sm" /></label>
+              <label class="fin-inline-label">PT / Game ($) <input id="fin-default-pt" type="number" step="0.01" min="0" class="form-input fin-input-sm" /></label>
+              <button type="button" id="fin-save-defaults-btn" class="btn-secondary">Save Defaults</button>
+            </div>
+            <div class="fin-btn-row">
+              <button type="button" id="fin-pop-core-btn" class="btn-secondary">Populate Core Roster</button>
+              <button type="button" id="fin-pop-active-btn" class="btn-secondary">Populate Active Players</button>
+              <button type="button" id="fin-add-dues-btn" class="btn-primary">+ Add Player</button>
+              <button type="button" id="fin-import-dues-btn" class="btn-secondary">Import CSV</button>
+              <button type="button" id="fin-export-dues-btn" class="btn-secondary">Export CSV</button>
+              <button type="button" id="fin-remind-unpaid-btn" class="btn-secondary">🔔 Remind Unpaid</button>
+            </div>
+          </div>
+
+          <div class="fin-filter-bar" style="margin-top:14px;">
+            <div class="fin-chips">
+              <button type="button" class="fin-chip active" data-dues-filter="all">All</button>
+              <button type="button" class="fin-chip" data-dues-filter="unpaid">Unpaid / Partial</button>
+              <button type="button" class="fin-chip" data-dues-filter="full_time">Full-Time</button>
+              <button type="button" class="fin-chip" data-dues-filter="part_time">Part-Time</button>
+              <button type="button" class="fin-chip" data-dues-filter="waived">Waived / Concession</button>
+              <button type="button" class="fin-chip" data-dues-filter="not_playing">Not Playing</button>
+            </div>
+            <input id="fin-dues-search" type="search" class="form-input fin-search" placeholder="Search player or team…" />
+          </div>
+
+          <div id="fin-bulk-bar" class="fin-bulk-bar" style="display:none;">
+            <span><strong id="fin-bulk-count">0</strong> player(s) selected</span>
+            <button type="button" id="fin-bulk-pay-btn" class="btn-primary fin-btn-sm">Mark Selected Paid (Zelle)</button>
+          </div>
+
+          <div class="fin-table-wrap" style="margin-top:12px;">
+            <table class="fin-table">
+              <thead>
+                <tr>
+                  <th style="width:36px;"></th>
+                  <th>Player</th>
+                  <th>Tier</th>
+                  <th class="text-right">Expected</th>
+                  <th class="text-right">Rollover</th>
+                  <th class="text-right">Paid</th>
+                  <th class="text-right">Balance Due</th>
+                  <th>Status</th>
+                  <th style="min-width:190px;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="fin-dues-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- TAB 4: Season Ledger                                               -->
+      <!-- ================================================================== -->
+      <section id="fin-panel-ledger" class="fin-tab-panel">
+        <!-- Pending Umpiring Reimbursements Sync Panel -->
+        <div id="fin-umpiring-pending" class="card fin-card fin-ump-card" style="display:none; margin-bottom:16px;"></div>
+
+        <div class="card fin-card">
+          <div class="fin-toolbar">
+            <div>
+              <h2 class="fin-card-title" style="margin:0;">Season BofA Ledger (All Non-Dues Credits &amp; Debits)</h2>
+              <p class="fin-muted" style="margin:2px 0 0;">Standardized categories, team allocation, event tags, and permanent soft-void history.</p>
+            </div>
+            <div class="fin-btn-row">
+              <button type="button" id="fin-add-ledger-btn" class="btn-primary">+ Add Entry</button>
+              <button type="button" id="fin-import-ledger-btn" class="btn-secondary">Import CSV</button>
+              <button type="button" id="fin-export-ledger-btn" class="btn-secondary">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="fin-filter-bar" style="margin-top:14px;">
+            <select id="fin-ledger-type-filter" class="form-input fin-filter-sel">
+              <option value="all">All Types</option>
+              <option value="debit">Debits Only</option>
+              <option value="credit">Credits Only</option>
+            </select>
+            <select id="fin-ledger-cat-filter" class="form-input fin-filter-sel"></select>
+            <select id="fin-ledger-team-filter" class="form-input fin-filter-sel"></select>
+            <select id="fin-ledger-tag-filter" class="form-input fin-filter-sel"></select>
+            <input id="fin-ledger-search" type="search" class="form-input fin-search" placeholder="Search description, counterparty, remarks…" />
+            <label class="fin-inline-label" style="font-size:13px;">
+              <input id="fin-ledger-show-voided" type="checkbox" /> Show Voided
+            </label>
+          </div>
+
+          <div class="fin-table-wrap" style="margin-top:12px;">
+            <table class="fin-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th style="min-width:220px;">Description &amp; Counterparty</th>
+                  <th>Category</th>
+                  <th>Team</th>
+                  <th class="text-right">Qty × Rate</th>
+                  <th class="text-right">Debit</th>
+                  <th class="text-right">Credit</th>
+                  <th class="text-right">Balance</th>
+                  <th style="min-width:150px;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="fin-ledger-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- MODALS                                                               -->
+    <!-- ==================================================================== -->
+
+    <!-- Annual / 501(c)(3) Cash-Basis Report Modal -->
+    <div id="fin-annual-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content fin-modal-lg">
+        <div class="fin-modal-header">
+          <h2>Annual Cash-Basis Report — Bengals Inc. 501(c)(3)</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-annual-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body">
+          <div class="fin-toolbar" style="margin-bottom:14px;">
+            <select id="fin-annual-year" class="form-input" style="width:auto;"></select>
+            <button type="button" id="fin-annual-export-btn" class="btn-primary">Download 501(c)(3) Cash-Basis CSV</button>
+          </div>
+          <div id="fin-annual-body"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Player Dues Manage / Payment Modal -->
+    <div id="fin-dues-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content fin-modal-lg">
+        <div class="fin-modal-header">
+          <h2 id="fin-dues-modal-title">Manage Player Dues</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-dues-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body">
+          <form id="fin-dues-form" class="fin-form">
+            <input type="hidden" id="fin-dues-id" />
+            <input type="hidden" id="fin-dues-playerId" />
+
+            <div id="fin-dues-player-pick-wrap" class="fin-form-row">
+              <label class="form-label" for="fin-dues-player-pick">Select GSCC Player</label>
+              <select id="fin-dues-player-pick" class="form-input"></select>
+            </div>
+
+            <div class="fin-form-grid">
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-name">Player Name*</label>
+                <input id="fin-dues-name" class="form-input" required />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-team">Team / Format Hint</label>
+                <input id="fin-dues-team" class="form-input" placeholder="e.g. Tigers" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-tier">Membership Tier*</label>
+                <select id="fin-dues-tier" class="form-input"></select>
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-expected">Expected Season Fee ($)</label>
+                <input id="fin-dues-expected" type="number" step="0.01" min="0" class="form-input" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-rollover">Prior-Season Rollover Credit ($)</label>
+                <input id="fin-dues-rollover" type="number" step="0.01" min="0" class="form-input" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-pt-adj">Part-Time Game Adjustment (±)</label>
+                <input id="fin-dues-pt-adj" type="number" step="1" class="form-input" />
+              </div>
+            </div>
+            <p id="fin-dues-pt-info" class="fin-muted" style="font-size:12px;margin:4px 0 10px;"></p>
+
+            <div class="fin-form-grid">
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-reason">Concession / Waiver Reason</label>
+                <input id="fin-dues-reason" class="form-input" placeholder="e.g. Waived - Sponsor" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-dues-rollover-note">Rollover Note</label>
+                <input id="fin-dues-rollover-note" class="form-input" placeholder="e.g. Rolled $250 from Winter 25-26" />
+              </div>
+            </div>
+            <div class="fin-form-row" style="margin-top:8px;">
+              <label class="form-label" for="fin-dues-notes">Notes</label>
+              <input id="fin-dues-notes" class="form-input" />
+            </div>
+
+            <div class="fin-modal-actions">
+              <button type="button" id="fin-dues-history-btn" class="btn-secondary">Audit Log</button>
+              <button type="submit" id="fin-dues-save-btn" class="btn-primary">Save Dues Settings</button>
+            </div>
+          </form>
+
+          <!-- Record Cash Payment & Payment History -->
+          <div id="fin-dues-payments-section" class="fin-pay-section">
+            <h3 class="fin-subhead">Record Cash Payment / Installment</h3>
+            <form id="fin-record-pay-form" class="fin-inline-form">
+              <input id="fin-pay-amount" type="number" step="0.01" min="0.01" class="form-input" placeholder="Amount ($)" required />
+              <input id="fin-pay-date" type="date" class="form-input" required />
+              <select id="fin-pay-method" class="form-input"></select>
+              <select id="fin-pay-kind" class="form-input">
+                <option value="season_fee">Season Fee</option>
+                <option value="pt_game_fee">PT Game Dues</option>
+              </select>
+              <input id="fin-pay-note" type="text" class="form-input" placeholder="Note (optional)" />
+              <button type="submit" class="btn-primary">Record</button>
+            </form>
+
+            <h3 class="fin-subhead" style="margin-top:14px;">Recorded Payments</h3>
+            <div id="fin-dues-payments-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add / Edit Ledger Entry Modal -->
+    <div id="fin-ledger-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content fin-modal-lg">
+        <div class="fin-modal-header">
+          <h2 id="fin-ledger-modal-title">Add Ledger Entry</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-ledger-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body">
+          <div id="fin-led-ump-notice" class="fin-warn-box" style="display:none;margin-bottom:12px;"></div>
+          <form id="fin-ledger-form" class="fin-form">
+            <input type="hidden" id="fin-led-id" />
+            <input type="hidden" id="fin-led-settled-keys" />
+
+            <div class="fin-form-grid">
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-date">Date*</label>
+                <input id="fin-led-date" type="date" class="form-input" required />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-type">Type*</label>
+                <select id="fin-led-type" class="form-input">
+                  <option value="debit">Debit (Expense)</option>
+                  <option value="credit">Credit (Inflow)</option>
+                </select>
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-category">Category*</label>
+                <select id="fin-led-category" class="form-input" required></select>
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-team">Team*</label>
+                <select id="fin-led-team" class="form-input" required></select>
+              </div>
+            </div>
+
+            <div class="fin-form-grid" style="margin-top:8px;">
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-desc">Description*</label>
+                <input id="fin-led-desc" class="form-input" required placeholder="e.g. Ground Fees - Anthony" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-counterparty">Counterparty (Paid To / From)</label>
+                <input id="fin-led-counterparty" class="form-input" placeholder="e.g. Reza, Cheetahs, NCCA" />
+              </div>
+            </div>
+
+            <div class="fin-form-grid" style="margin-top:8px;">
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-qty">Qty (optional)</label>
+                <input id="fin-led-qty" type="number" step="0.5" min="0" class="form-input" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-unit">Unit Price $ (optional)</label>
+                <input id="fin-led-unit" type="number" step="0.01" min="0" class="form-input" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-amount">Total Amount ($)*</label>
+                <input id="fin-led-amount" type="number" step="0.01" min="0.01" class="form-input" required />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-method">Payment Method</label>
+                <select id="fin-led-method" class="form-input"></select>
+              </div>
+            </div>
+
+            <div class="fin-form-grid" style="margin-top:8px;">
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-tag">Project / Event Tag (optional)</label>
+                <input id="fin-led-tag" class="form-input" placeholder="e.g. Anthony Ground, T10 Jerseys" />
+              </div>
+              <div class="fin-form-row">
+                <label class="form-label" for="fin-led-remarks">Remarks</label>
+                <input id="fin-led-remarks" class="form-input" placeholder="Additional details" />
+              </div>
+            </div>
+
+            <div class="fin-modal-actions">
+              <button type="button" class="btn-secondary" data-close-modal="fin-ledger-modal">Cancel</button>
+              <button type="submit" class="btn-primary">Save Entry</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Import Dues CSV Modal -->
+    <div id="fin-csv-dues-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content fin-modal-lg">
+        <div class="fin-modal-header">
+          <h2>Import Season Dues CSV</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-csv-dues-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body">
+          <p class="fin-muted" style="margin:0 0 10px;">Upload a CSV exported from Google Sheets (<code>Player Name</code>, <code>Fees Paid</code>, <code>Amount Collected</code>, <code>Collected By</code>, <code>Full/Part Time</code>, <code>Comments</code>). Review matched GSCC players before confirming.</p>
+          <input id="fin-csv-dues-file" type="file" accept=".csv,text/csv" class="form-input" />
+          <div id="fin-csv-dues-preview"></div>
+          <div class="fin-modal-actions">
+            <button type="button" class="btn-secondary" data-close-modal="fin-csv-dues-modal">Cancel</button>
+            <button type="button" id="fin-csv-dues-confirm" class="btn-primary" disabled>Confirm Import</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Import Ledger CSV Modal -->
+    <div id="fin-csv-ledger-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content fin-modal-lg">
+        <div class="fin-modal-header">
+          <h2>Import Season Ledger CSV</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-csv-ledger-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body">
+          <p class="fin-muted" style="margin:0 0 10px;">Upload an Expense Tracker CSV (<code>Date</code>, <code>Description of Expense</code>, <code>Category</code>, <code>Team</code>, <code>Qty</code>, <code>Price Per Unit</code>, <code>Debit</code>, <code>Credit</code>, <code>Remarks</code>).</p>
+          <input id="fin-csv-ledger-file" type="file" accept=".csv,text/csv" class="form-input" />
+          <div id="fin-csv-ledger-preview"></div>
+          <div class="fin-modal-actions">
+            <button type="button" class="btn-secondary" data-close-modal="fin-csv-ledger-modal">Cancel</button>
+            <button type="button" id="fin-csv-ledger-confirm" class="btn-primary" disabled>Confirm Import</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Remind Unpaid Push Modal -->
+    <div id="fin-push-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content">
+        <div class="fin-modal-header">
+          <h2>Send Dues Push Reminder</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-push-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body">
+          <p id="fin-push-summary" style="margin:0 0 12px;"></p>
+          <form id="fin-push-form" class="fin-form">
+            <div class="fin-form-row">
+              <label class="form-label" for="fin-push-title">Notification Title*</label>
+              <input id="fin-push-title" class="form-input" required />
+            </div>
+            <div class="fin-form-row" style="margin-top:8px;">
+              <label class="form-label" for="fin-push-body">Message*</label>
+              <textarea id="fin-push-body" class="form-input" rows="3" required></textarea>
+            </div>
+            <div class="fin-modal-actions">
+              <button type="button" class="btn-secondary" data-close-modal="fin-push-modal">Cancel</button>
+              <button type="submit" id="fin-push-send-btn" class="btn-primary">Send Push Reminder</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Audit History Modal -->
+    <div id="fin-history-modal" class="fin-modal" style="display:none;">
+      <div class="fin-modal-content">
+        <div class="fin-modal-header">
+          <h2 id="fin-history-title">Audit History</h2>
+          <button type="button" class="fin-modal-close" data-close-modal="fin-history-modal">&times;</button>
+        </div>
+        <div class="fin-modal-body" id="fin-history-body"></div>
+      </div>
+    </div>
+
+    <div id="fin-toast" class="fin-toast" role="status" aria-live="polite"></div>
+  </div>
+</AdminLayout>
+
+<script>
+  import { initFinanceApp } from '../../utils/finance-client';
+  initFinanceApp();
+</script>
+
+<style is:global>
+  .fin-page {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding-bottom: 48px;
+    min-width: 0;
+  }
+
+  .fin-page .form-input {
+    border: 1px solid var(--color-border, #D1D5DB);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: #fff;
+    font-size: 13px;
+    color: var(--color-ink, #1A1614);
+    box-sizing: border-box;
+  }
+
+  .fin-page .form-input:focus {
+    outline: none;
+    border-color: var(--color-primary, #8C1D18);
+    box-shadow: 0 0 0 2px rgba(140, 29, 24, 0.12);
+  }
+
+  .fin-page .form-input:disabled {
+    background: #F3F4F6;
+    color: #6B7280;
+    cursor: not-allowed;
+  }
+
+  .fin-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+
+  .fin-header-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .fin-season-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .fin-season-select {
+    min-width: 240px;
+    font-weight: 600;
+  }
+
+  .fin-status-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .fin-status-pill.is-open {
+    background: #DCFCE7;
+    color: #166534;
+    border: 1px solid #86EFAC;
+  }
+
+  .fin-status-pill.is-closed {
+    background: #FEF3C7;
+    color: #92400E;
+    border: 1px solid #F59E0B;
+  }
+
+  .fin-closed-banner {
+    background: #FFFBEB;
+    border: 1px solid #F59E0B;
+    color: #92400E;
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    font-size: 14px;
+  }
+
+  .fin-loading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 48px 16px;
+    color: var(--color-text-muted);
+  }
+
+  /* 6-card KPI Strip */
+  .fin-kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+
+  .fin-kpi {
+    background: #fff;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+
+  .fin-kpi.is-highlight {
+    border-color: #C9A227;
+    background: linear-gradient(180deg, #FFFDF7 0%, #FFF8E7 100%);
+  }
+
+  .fin-kpi-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-text-muted);
+  }
+
+  .fin-kpi-value {
+    font-size: 20px;
+    font-weight: 800;
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink, #1A1614);
+  }
+
+  .fin-kpi-sub {
+    font-size: 11px;
+    color: var(--color-text-muted);
+    margin-top: 4px;
+  }
+
+  .is-positive { color: #15803D !important; }
+  .is-negative { color: #B91C1C !important; }
+  .fin-muted { color: var(--color-text-muted, #6B7280); font-size: 13px; }
+
+  /* Tabs */
+  .fin-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    border-bottom: 2px solid var(--color-border);
+    margin-bottom: 18px;
+  }
+
+  .fin-tab-btn {
+    padding: 10px 16px;
+    background: transparent;
+    border: none;
+    border-bottom: 3px solid transparent;
+    margin-bottom: -2px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+
+  .fin-tab-btn:hover { color: var(--color-ink, #1A1614); }
+  .fin-tab-btn.active {
+    color: var(--color-primary, #8C1D18);
+    border-bottom-color: var(--color-primary, #8C1D18);
+  }
+
+  .fin-tab-panel { display: none; }
+  .fin-tab-panel.active { display: block; }
+
+  /* Cards & Grids */
+  .fin-card {
+    background: #fff;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    padding: 20px;
+    min-width: 0;
+  }
+
+  .fin-card-title {
+    font-size: 16px;
+    font-weight: 700;
+    margin: 0 0 12px;
+    color: var(--color-ink, #1A1614);
+  }
+
+  .fin-subhead {
+    font-size: 14px;
+    font-weight: 700;
+    margin: 0 0 8px;
+    color: var(--color-ink, #1A1614);
+  }
+
+  .fin-overview-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .fin-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .fin-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .fin-btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .fin-defaults-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .fin-inline-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .fin-input-sm {
+    width: 96px !important;
+    padding: 6px 8px !important;
+  }
+
+  .fin-inline-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+  }
+
+  .fin-inline-form .form-input {
+    width: auto;
+    flex: 1 1 120px;
+  }
+
+  /* Filter chips & bulk bar */
+  .fin-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .fin-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .fin-chip {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    color: var(--color-text-body);
+  }
+
+  .fin-chip.active {
+    background: var(--color-primary, #8C1D18);
+    border-color: var(--color-primary, #8C1D18);
+    color: #fff;
+  }
+
+  .fin-search {
+    min-width: 210px;
+    flex: 1 1 210px;
+    max-width: 300px;
+  }
+
+  .fin-filter-sel {
+    width: auto !important;
+    min-width: 140px;
+  }
+
+  .fin-bulk-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #FFFBEB;
+    border: 1px solid #C9A227;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-top: 12px;
+    font-size: 13px;
+  }
+
+  /* Tables */
+  .fin-table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .fin-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  .fin-table th {
+    text-align: left;
+    padding: 10px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--color-text-muted);
+    border-bottom: 2px solid var(--color-border);
+    white-space: nowrap;
+  }
+
+  .fin-table td {
+    padding: 10px 10px;
+    border-bottom: 1px solid var(--color-border);
+    vertical-align: middle;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fin-table tbody tr:hover {
+    background: #FAF7F2;
+  }
+
+  .fin-total-row td {
+    background: #FAF7F2;
+    border-top: 2px solid var(--color-border);
+    font-size: 14px;
+  }
+
+  .fin-empty-cell {
+    text-align: center;
+    padding: 28px 16px !important;
+    color: var(--color-text-muted);
+  }
+
+  .text-right { text-align: right !important; }
+  .text-center { text-align: center !important; }
+
+  .fin-cell-input,
+  .fin-cell-select {
+    width: 100%;
+    padding: 5px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    font-size: 13px;
+    background: #fff;
+  }
+
+  .fin-icon-btn {
+    background: none;
+    border: none;
+    color: #9CA3AF;
+    cursor: pointer;
+    font-size: 14px;
+    padding: 4px 6px;
+  }
+  .fin-icon-btn:hover { color: #B91C1C; }
+
+  /* Pills & Tags */
+  .fin-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .fin-pill.is-credit { background: #DCFCE7; color: #166534; }
+  .fin-pill.is-debit { background: #FEE2E2; color: #991B1B; }
+  .fin-pill.is-warn { background: #FEF3C7; color: #92400E; }
+  .fin-pill.is-settled { background: #DBEAFE; color: #1E40AF; }
+  .fin-pill.is-neutral { background: #F3F4F6; color: #4B5563; }
+
+  .fin-tier-tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: #F3F4F6;
+    font-size: 11px;
+    font-weight: 600;
+    color: #374151;
+    white-space: nowrap;
+  }
+
+  .fin-tag-pill {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #FFFBEB;
+    border: 1px solid #E9C86B;
+    color: #8C1D18;
+    font-size: 11px;
+    font-weight: 600;
+    margin-left: 4px;
+  }
+  .fin-tag-pill.is-ump { background: #EEF2FF; border-color: #C7D2FE; color: #3730A3; }
+  .fin-tag-pill.is-settled { background: #DBEAFE; border-color: #93C5FD; color: #1E40AF; }
+
+  .is-voided-row {
+    opacity: 0.55;
+    text-decoration: line-through;
+  }
+
+  /* Progress Bars */
+  .fin-bar-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .fin-bar {
+    flex: 1;
+    height: 8px;
+    background: #F3F4F6;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .fin-bar-fill {
+    height: 100%;
+    background: var(--color-primary, #8C1D18);
+    border-radius: 999px;
+  }
+  .fin-bar-fill.is-over { background: #DC2626; }
+  .fin-bar-label { font-size: 12px; font-weight: 600; min-width: 36px; text-align: right; }
+
+  /* Tag Summary Cards */
+  .fin-tag-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 10px;
+  }
+  .fin-tag-card {
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    padding: 12px;
+    background: #FAF7F2;
+  }
+  .fin-tag-title { font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+  .fin-tag-row { display: flex; justify-content: space-between; font-size: 12px; margin-top: 3px; }
+  .fin-tag-net { border-top: 1px solid var(--color-border); padding-top: 5px; margin-top: 6px; font-size: 13px; }
+
+  /* BofA stamp */
+  .fin-bofa-stamp {
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .fin-bofa-stamp.is-ok { background: #F0FDF4; border: 1px solid #86EFAC; color: #166534; }
+  .fin-bofa-stamp.is-warn { background: #FFFBEB; border: 1px solid #F59E0B; color: #92400E; }
+
+  /* Pending Umpiring Sync Panel */
+  .fin-ump-card {
+    border-color: #C9A227;
+    background: #FFFDF7;
+  }
+  .fin-ump-summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .fin-ump-list {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .fin-ump-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #fff;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+
+  /* Inline action buttons */
+  .fin-actions-cell {
+    white-space: nowrap;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .fin-btn-quickpay {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid #15803D;
+    background: #15803D;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .fin-btn-quickpay:hover { background: #166534; }
+  .fin-btn-quickpay:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .fin-btn-sm {
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: #fff;
+    color: var(--color-text-body);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .fin-btn-sm:hover { border-color: var(--color-primary, #8C1D18); color: var(--color-primary, #8C1D18); }
+  .fin-btn-sm.is-danger:hover { border-color: #DC2626; color: #DC2626; }
+
+  .fin-breakeven-net {
+    display: flex;
+    flex-direction: column;
+    padding: 6px 14px;
+    border-radius: 8px;
+    background: #FAF7F2;
+    border: 1px solid var(--color-border);
+  }
+
+  /* Modals */
+  .fin-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(26, 22, 20, 0.55);
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .fin-modal-content {
+    background: #fff;
+    border-radius: 14px;
+    width: 100%;
+    max-width: 560px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  }
+  .fin-modal-lg { max-width: 820px; }
+  .fin-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .fin-modal-header h2 { margin: 0; font-size: 17px; font-weight: 700; }
+  .fin-modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: var(--color-text-muted);
+    line-height: 1;
+  }
+  .fin-modal-body {
+    padding: 18px 20px;
+    overflow-y: auto;
+  }
+  .fin-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+
+  .fin-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .fin-form-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .fin-pay-section {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 2px solid var(--color-border);
+  }
+  .fin-pay-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    margin-top: 6px;
+    font-size: 13px;
+  }
+
+  .fin-hist-item {
+    border-bottom: 1px solid var(--color-border);
+    padding: 10px 0;
+    font-size: 13px;
+  }
+  .fin-hist-meta {
+    font-size: 11px;
+    color: var(--color-text-muted);
+    margin-bottom: 3px;
+  }
+
+  .fin-annual-kpis {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .fin-warn-box {
+    background: #FFFBEB;
+    border: 1px solid #F59E0B;
+    color: #92400E;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+
+  /* Toast */
+  .fin-toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    z-index: 2000;
+    padding: 12px 18px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
+    background: #1A1614;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(10px);
+    transition: opacity 0.2s, transform 0.2s;
+  }
+  .fin-toast.show { opacity: 1; transform: translateY(0); }
+  .fin-toast.success { background: #166534; }
+  .fin-toast.error { background: #B91C1C; }
+
+  @media (max-width: 1100px) {
+    .fin-kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .fin-overview-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 768px) {
+    .fin-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fin-two-col, .fin-form-grid, .fin-annual-kpis { grid-template-columns: 1fr; }
+  }
+</style>

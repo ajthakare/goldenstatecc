@@ -198,8 +198,9 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `/admin/players`, `/admin/players/import` | Player pool CRUD, CSV import/export, photos |
 | `/admin/roster` | Core roster: mark players as core to a team per season |
 | `/admin/seasons` | Seasons, teams and divisions, active season |
-| `/admin/statistics` | Season/team/career stats, CSV export, "Recalculate" (also refreshes profile badges). Advanced (POTM, win/loss, venues, playing time), Duties (match + umpiring duties) and Financial (captain-paid match umpire fees vs club-paid umpiring, kept separate) come from `_advanced-stats.ts`, per season and per team, teams from the season set-up |
-| `/admin/users` | Admins and members: promote/change role, delete, approve/suspend registrations, password resets. Most actions super admin only |
+| `/admin/statistics` | Season/team/career stats, CSV export, "Recalculate" (also refreshes profile badges). Advanced (POTM, win/loss, venues, playing time), Duties (match + umpiring duties) and Umpiring Costs (captain-paid match umpire fees vs club-paid umpiring, kept separate) come from `_advanced-stats.ts`, per season and per team, teams from the season set-up |
+| `/admin/finance` | Club Finance V1 (Super Admins + admins holding the `Treasurer` club role only; hidden from general admins): Season switcher (`Open`/`Closed` + carry-forward chain), Overview & P&L + BofA checkpoint, Pre-Season Budget Planner, Season Dues (FT/PT/Waived, rollovers, auto PT game counts, 1-tap & bulk Mark Paid, closed-season straggler routing, CSV import/export), Season Ledger (credits/debits, event tags, soft-voids, 1-click Pending Umpiring Reimbursements via `settledSourceKeys`, CSV import/export), and strict Jan 1 – Dec 31 cash-basis 501(c)(3) Annual Report |
+| `/admin/users` | Admins and members: promote/change role, multi-select Club Roles (`President`, `General Secretary`, `Treasurer`, `Social Media Manager`, `Logistics Manager`, `Membership Officer`, `BOD`), delete, approve/suspend registrations, password resets. Most actions super admin only |
 | `/admin/notifications` | Send push notifications |
 | `/admin/feed` | Club Feed with hide/unhide |
 | `/admin/inquiries` | Contact form submissions (Netlify Forms API) with review status (`submission-metadata`) |
@@ -254,6 +255,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `password-reset-requests` | Reset requests for super admins |
 | `winter-checkin` | Winter Check-In + Summer feedback responses |
 | `submission-metadata` | Review status for contact form submissions (the submissions themselves are in Netlify Forms) |
+| `finance` | Per-season Finance V1 docs (`season-<seasonId>` + `seasons-index`): integer cents (`amountCents`), budget, dues, ledger, soft-voids & permanent edit history (`src/types/finance.ts`, `src/utils/finance.ts`). Backed up weekly by `backup-weekly` |
 | `audit-logs` | Admin action audit trail, by month |
 
 Sessions aren't stored: they're signed JWTs in a cookie.

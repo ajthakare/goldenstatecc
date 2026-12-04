@@ -1,7 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import { isCurrentSuperAdmin } from './_admin-auth';
+import { isCurrentSuperAdmin, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
@@ -93,8 +93,9 @@ export const handler: Handler = async (
     player.updatedAt = now;
     player.updatedBy = session.username || 'super_admin';
 
-    // Save updated players array
+    // Save updated players array and flush auth cache immediately
     await writePlayers(players);
+    _resetAdminAuthCache();
 
     // Invalidate all sessions for this player (optional - could be done by clearing session store)
     // For now, we'll rely on the auth-check endpoint to reject suspended accounts

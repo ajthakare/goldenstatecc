@@ -24,6 +24,7 @@ const STORES = [
   'push-subscriptions',
   'notification-groups',
   'submission-metadata',
+  'finance',
 ];
 
 const BACKUP_REPO = 'ajthakare/goldenstatecc-backups';

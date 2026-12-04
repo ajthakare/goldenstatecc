@@ -1,7 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, AdminUser } from '../../src/middleware/auth';
-import { currentRole } from './_admin-auth';
+import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 
@@ -99,13 +99,18 @@ export const handler: Handler = async (
       };
     }
 
-    // Demote admin to regular member (remove role_auth or set to 'member')
+    // Demote admin to regular member and clear club roles so Finance/officer access cannot linger on re-promotion
+    const previousClubRoles = Array.isArray(players[playerIndex].clubRoles)
+      ? [...players[playerIndex].clubRoles]
+      : [];
     players[playerIndex].role_auth = 'member';
+    delete players[playerIndex].clubRoles;
     players[playerIndex].updatedAt = new Date().toISOString();
     players[playerIndex].updatedBy = session.email || session.username;
 
-    // Save updated players
+    // Save updated players and flush role cache immediately
     await writePlayers(players);
+    _resetAdminAuthCache();
 
     // Also remove from admin-users store for backwards compatibility
     const adminStore = getStore({
@@ -132,7 +137,7 @@ export const handler: Handler = async (
         'admin_user_delete',
         `Deleted admin user ${username} (role: ${deletedUser.role})`,
         username,
-        { role: deletedUser.role }
+        { role: deletedUser.role, ...(previousClubRoles.length ? { clearedClubRoles: previousClubRoles } : {}) }
       );
     } catch (err) {
       console.error('Audit log failed:', err);

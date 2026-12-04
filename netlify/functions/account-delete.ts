@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { logoutCookies, sessionFromHeaders, verifyPassword } from '../../src/middleware/auth';
 import type { Player } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { _resetAdminAuthCache } from './_admin-auth';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 import { blobStore } from './_profile-stats';
 import { removePlayerDevices } from './_push-utils';
@@ -35,6 +36,7 @@ export const DELETED_FIELDS = [
   'privacy',
   'registrationStatus',
   'role_auth',
+  'clubRoles',
   'registeredAt',
   'approvedAt',
   'approvedBy',
@@ -105,6 +107,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
     player.updatedAt = now;
     player.updatedBy = 'account-delete';
     await writePlayers(players);
+    _resetAdminAuthCache();
 
     // The rest is clean-up: the account is already gone, so a failure here is logged, not returned
     const cleanups: Array<[string, () => Promise<unknown>]> = [

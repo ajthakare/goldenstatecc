@@ -17,17 +17,33 @@ import { loginBlock } from './_login-status';
 // One function invocation often checks the role more than once; admin traffic is
 // low, so a few seconds of reuse is plenty (a role change applies within 5s).
 const CACHE_MS = 5000;
-let cache: { at: number; players: Player[] } | null = null;
+let cache: { at: number; players: Player[]; strong: boolean } | null = null;
 
-async function loadPlayers(): Promise<Player[]> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.players;
+async function loadPlayers(opts: { strong?: boolean } = {}): Promise<Player[]> {
+  const wantStrong = Boolean(opts.strong);
+  if (cache && Date.now() - cache.at < CACHE_MS && (!wantStrong || cache.strong)) {
+    return cache.players;
+  }
   const store = getStore({
     name: 'players',
     siteID: process.env.SITE_ID || '',
     token: process.env.NETLIFY_AUTH_TOKEN || '',
   });
-  const players = ((await store.get('players-all', { type: 'json' })) as Player[] | null) || [];
-  cache = { at: Date.now(), players };
+  let raw: Player[] | null = null;
+  let fetchedStrong = false;
+  if (wantStrong) {
+    try {
+      raw = (await store.get('players-all', { type: 'json', consistency: 'strong' })) as Player[] | null;
+      fetchedStrong = true;
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'BlobsConsistencyError')) throw err;
+      raw = (await store.get('players-all', { type: 'json' })) as Player[] | null;
+    }
+  } else {
+    raw = (await store.get('players-all', { type: 'json' })) as Player[] | null;
+  }
+  const players = raw || [];
+  cache = { at: Date.now(), players, strong: fetchedStrong };
   return players;
 }
 
@@ -39,8 +55,9 @@ export async function currentRole(session: SessionPayload | null): Promise<AuthR
 
   // Account status only: `isActive` is the club roster flag (playing this
   // season), not an account switch, so an admin who isn't playing keeps access
-  const player = (await loadPlayers()).find((p) => p.id === session.userId);
+  const player = (await loadPlayers({ strong: true })).find((p) => p.id === session.userId);
   if (!player) return null;
+  if (player.accountDeletedAt) return null;
   if (player.registrationStatus && player.registrationStatus !== 'approved') return null;
 
   const role = (player.role_auth || 'member') as AuthRole;
@@ -57,6 +74,31 @@ export async function isCurrentAdmin(session: SessionPayload | null): Promise<bo
 
 export async function isCurrentSuperAdmin(session: SessionPayload | null): Promise<boolean> {
   return (await currentRole(session)) === 'super_admin';
+}
+
+/**
+ * True if the session holder can access /admin/finance and finance APIs:
+ * either an active super_admin, OR an active admin who currently holds the
+ * 'treasurer' club role in players-all.
+ *
+ * Returns false BEFORE reading Blobs if the token isn't admin/super_admin,
+ * preserving the zero-storage-lookup invariant for member/unauthenticated probes.
+ */
+export async function canAccessFinance(session: SessionPayload | null): Promise<boolean> {
+  if (!session?.userId) return false;
+  if (session.role !== 'admin' && session.role !== 'super_admin') return false;
+
+  const player = (await loadPlayers({ strong: true })).find((p) => p.id === session.userId);
+  if (!player) return false;
+  if (player.accountDeletedAt) return false;
+  if (player.registrationStatus && player.registrationStatus !== 'approved') return false;
+
+  const dbRole = (player.role_auth || 'member') as AuthRole;
+  if (dbRole === 'super_admin' && session.role === 'super_admin') return true;
+  if (dbRole === 'admin' || dbRole === 'super_admin') {
+    return (player.clubRoles || []).includes('treasurer');
+  }
+  return false;
 }
 
 /**

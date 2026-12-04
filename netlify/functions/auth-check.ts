@@ -1,6 +1,6 @@
-import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
-import { sessionFromHeaders, AdminUser } from '../../src/middleware/auth';
+import { sessionFromHeaders } from '../../src/middleware/auth';
 import type { Player } from '../../src/types/player';
 
 /**
@@ -26,13 +26,19 @@ export const handler: Handler = async (
       };
     }
 
-    // Load user data from players store only
+    // Load user data from players store with strong consistency (fallback on local/mock)
     const playersStore = getStore({
       name: 'players',
       siteID: process.env.SITE_ID || '',
       token: process.env.NETLIFY_AUTH_TOKEN || '',
     });
-    const playersData = await playersStore.get('players-all', { type: 'json' });
+    let playersData: unknown;
+    try {
+      playersData = await playersStore.get('players-all', { type: 'json', consistency: 'strong' });
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'BlobsConsistencyError')) throw err;
+      playersData = await playersStore.get('players-all', { type: 'json' });
+    }
     const players: Player[] = (playersData as Player[]) || [];
 
     const player = players.find((p) => p.id === session.userId);
@@ -47,9 +53,13 @@ export const handler: Handler = async (
       };
     }
 
-    // Check if member is still approved (skip check for admins)
+    // Reject deleted or non-approved accounts (members require explicit 'approved';
+    // admins/super_admins allow legacy undefined or 'approved', rejecting suspended/pending/rejected)
     const isAdminOrSuperAdmin = player.role_auth === 'admin' || player.role_auth === 'super_admin';
-    if (!isAdminOrSuperAdmin && player.registrationStatus !== 'approved') {
+    const isApprovedStatus = isAdminOrSuperAdmin
+      ? !player.registrationStatus || player.registrationStatus === 'approved'
+      : player.registrationStatus === 'approved';
+    if (player.accountDeletedAt || !isApprovedStatus) {
       return {
         statusCode: 401,
         body: JSON.stringify({
@@ -59,7 +69,22 @@ export const handler: Handler = async (
       };
     }
 
-    // Return user data with role from database (not JWT token)
+    // Effective role is the lower of session token and database (matching _admin-auth.ts)
+    const dbRoleAuth = player.role_auth || 'member';
+    const tokenRole = session.role || 'member';
+    const effectiveRoleAuth =
+      tokenRole === 'member' || dbRoleAuth === 'member'
+        ? 'member'
+        : dbRoleAuth === 'super_admin' && tokenRole === 'super_admin'
+          ? 'super_admin'
+          : 'admin';
+
+    const clubRoles = Array.isArray(player.clubRoles) ? player.clubRoles : [];
+    const isTreasurer = clubRoles.includes('treasurer');
+    const canAccessFinance =
+      effectiveRoleAuth === 'super_admin' ||
+      (effectiveRoleAuth === 'admin' && isTreasurer);
+
     const userData = {
       id: player.id,
       email: player.email,
@@ -68,7 +93,10 @@ export const handler: Handler = async (
       phone: player.phone,
       usacId: player.usacId,
       role: player.role, // Playing role/position (Batsman, Bowler, etc.)
-      role_auth: player.role_auth || 'member', // Authentication role from database
+      role_auth: effectiveRoleAuth,
+      clubRoles,
+      isTreasurer,
+      canAccessFinance,
       emergencyContactName: player.emergencyContactName,
       emergencyContactNumber: player.emergencyContactNumber,
       jobCompany: player.jobCompany,
