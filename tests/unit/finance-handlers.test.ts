@@ -900,7 +900,37 @@ describe('Finance V1 & Club Roles Netlify Handlers (End-to-End)', () => {
     expect(springView.json.budgetComputed.grandTotalCents).toBe(120000); // Zero phantom Bulls $800!
   });
 
+  it('lets the first finance season close when its linked previous season has no finance record', async () => {
+    // winter-26 defaults to previousSeasonId summer-26, which has never had finance data
+    const credit = await callHandler(ledgerSave, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'create', type: 'credit', category: 'sponsorship', description: 'Sponsor', amountCents: 10000, date: '2026-11-01' },
+    });
+    expect(credit.status).toBe(200);
+    expect(credit.json.doc.previousSeasonId).toBe('summer-26');
+
+    const close = await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'winter-26', action: 'close_season' },
+    });
+    expect(close.status).toBe(200);
+    expect(close.json.doc.status).toBe('closed');
+    expect(close.json.doc.lockedOpeningBalanceCents).toBe(0);
+    expect(close.json.doc.closedClosingBalanceCents).toBe(10000);
+  });
+
   it('enforces predecessor-closed invariant on close_season, rolls back cross-season failures, prevents concurrent restore double-credits, and falls back to seasons-index', async () => {
+    // Verify BofA checkpoint works (this also gives summer-26 an OPEN finance record)
+    const bofaRes = await callHandler(seasonConfig, {
+      method: 'POST',
+      headers: superHeaders,
+      body: { seasonId: 'summer-26', action: 'verify_bofa', balanceCents: 50000, verifiedDate: '2026-08-01', note: 'Aug stmt' },
+    });
+    expect(bofaRes.status).toBe(200);
+    expect(bofaRes.json.doc.bofaVerified.balanceCents).toBe(50000);
+
     // 1. Link winter-26 -> summer-26 while summer-26 is still OPEN -> closing winter-26 must fail with 400!
     await callHandler(seasonConfig, {
       method: 'POST',
@@ -914,15 +944,6 @@ describe('Finance V1 & Club Roles Netlify Handlers (End-to-End)', () => {
     });
     expect(prematureClose.status).toBe(400);
     expect(prematureClose.json.error).toMatch(/still open/i);
-
-    // Verify BofA checkpoint works
-    const bofaRes = await callHandler(seasonConfig, {
-      method: 'POST',
-      headers: superHeaders,
-      body: { seasonId: 'summer-26', action: 'verify_bofa', balanceCents: 50000, verifiedDate: '2026-08-01', note: 'Aug stmt' },
-    });
-    expect(bofaRes.status).toBe(200);
-    expect(bofaRes.json.doc.bofaVerified.balanceCents).toBe(50000);
 
     // Populate & close summer-26
     await callHandler(duesSave, {
