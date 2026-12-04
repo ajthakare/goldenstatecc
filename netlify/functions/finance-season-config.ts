@@ -217,10 +217,12 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
         season.name,
         (doc) => {
           if (doc.status === 'closed') throw new Error('Season is already closed');
-          // Prevent closing a successor season while its linked previous season is still open
+          // Prevent closing a successor season while its linked previous season is still open.
+          // A previous season with no finance record (e.g. before the club started using Finance)
+          // has nothing to carry forward, so it counts as closed at $0 / the manual opening balance.
           if (doc.previousSeasonId) {
             const prevDoc = allDocs[doc.previousSeasonId];
-            if (!prevDoc || prevDoc.status !== 'closed') {
+            if (prevDoc && prevDoc.status !== 'closed') {
               const prevName =
                 prevDoc?.seasonName ||
                 seasons.find((s) => s.id === doc.previousSeasonId)?.name ||
