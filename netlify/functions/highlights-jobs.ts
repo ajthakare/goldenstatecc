@@ -1,0 +1,766 @@
+import { randomBytes } from 'node:crypto';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
+import { sessionFromHeaders } from '../../src/middleware/auth';
+import { getHighlightsAccess } from './_admin-auth';
+
+const DEFAULT_REPO = 'kchetan/cricket-highlights';
+const DEFAULT_WORKFLOW = 'render-reel.yml';
+const DEFAULT_REF = 'main';
+const MAX_CONCURRENT_RUNS = 2;
+const MAX_LOG_BYTES = 2 * 1024 * 1024; // 2 MB tail cap
+const RUNS_CACHE_TTL_MS = 5000;
+
+const ALLOWED_YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+]);
+
+const ALLOWED_NCCA_HOSTS = new Set([
+  'nccacricket.org',
+  'www.nccacricket.org',
+  'cricclubs.com',
+  'www.cricclubs.com',
+]);
+
+const ALLOWED_MUSIC = new Set(['default_hype_beat.wav', 'none']);
+const ALLOWED_MODES = new Set(['gscc-only', 'both']);
+const ALLOWED_INNINGS = new Set(['', '1', '2']);
+const PLAYER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .'\-]{0,59}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
+const REF_RE = /^[A-Za-z0-9._/-]{1,100}$/;
+
+const NO_STORE_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json',
+  'Cache-Control': 'no-store, private',
+  Vary: 'Cookie, Authorization',
+};
+
+interface CachedRunsPayload {
+  at: number;
+  cacheKey: string;
+  runIds: Set<number>;
+  payload: Record<string, unknown>;
+}
+
+let runsCache: CachedRunsPayload | null = null;
+
+/** Tests only: clear the short-lived runs cache. */
+export function _resetRunsCache(): void {
+  runsCache = null;
+}
+
+function getConfig() {
+  // Strictly runtime process.env only — never import.meta.env (avoids build-time secret inlining)
+  // and never fall back to a generic GITHUB_TOKEN with potentially broader repo scopes.
+  const token = (process.env.GITHUB_HIGHLIGHTS_TOKEN || '').trim();
+  const rawRepo = (process.env.GSCC_GITHUB_REPO || DEFAULT_REPO).trim();
+  const rawWorkflow = (process.env.GSCC_GITHUB_WORKFLOW || DEFAULT_WORKFLOW).trim();
+  const rawRef = (process.env.GSCC_GITHUB_REF || DEFAULT_REF).trim();
+  return {
+    token,
+    repo: REPO_RE.test(rawRepo) ? rawRepo : DEFAULT_REPO,
+    workflow: WORKFLOW_RE.test(rawWorkflow) ? rawWorkflow : DEFAULT_WORKFLOW,
+    ref: REF_RE.test(rawRef) ? rawRef : DEFAULT_REF,
+  };
+}
+
+function ghHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'gscc-highlights-studio',
+  };
+}
+
+function jsonResponse(statusCode: number, data: unknown) {
+  return {
+    statusCode,
+    headers: NO_STORE_HEADERS,
+    body: JSON.stringify(data),
+  };
+}
+
+function getHeader(headers: Record<string, string | undefined> | undefined, name: string): string {
+  if (!headers) return '';
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && typeof v === 'string') return v;
+  }
+  return '';
+}
+
+function usesBearerAuth(headers: Record<string, string | undefined> | undefined): boolean {
+  const auth = getHeader(headers, 'authorization');
+  return /^Bearer\s+\S+/i.test(auth);
+}
+
+/**
+ * Same-origin CSRF check for cookie-authenticated state-changing requests (POST / DELETE).
+ * Native app Bearer-authenticated calls are not vulnerable to cookie CSRF and bypass this check.
+ */
+export function isSameOriginRequest(event: Pick<HandlerEvent, 'headers' | 'rawUrl'>): boolean {
+  if (usesBearerAuth(event.headers)) return true;
+
+  const host = (getHeader(event.headers, 'x-forwarded-host') || getHeader(event.headers, 'host'))
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  let expectedHost = host;
+  if (!expectedHost && event.rawUrl) {
+    try {
+      expectedHost = new URL(event.rawUrl).host.toLowerCase();
+    } catch {
+      expectedHost = '';
+    }
+  }
+  if (!expectedHost) return false;
+
+  const originHeader = getHeader(event.headers, 'origin').trim();
+  const refererHeader = getHeader(event.headers, 'referer').trim();
+  const candidate = originHeader || refererHeader;
+  if (!candidate) return false;
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return parsed.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+export type ValidationResult =
+  | { ok: true; value: string; error?: undefined }
+  | { ok: false; error: string; value?: undefined };
+
+export function validateYouTubeUrl(raw: unknown): ValidationResult {
+  const str = String(raw ?? '').trim();
+  if (!str || str.length > 500) {
+    return { ok: false, error: 'A valid HTTPS YouTube URL is required.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(str);
+  } catch {
+    return { ok: false, error: 'A valid HTTPS YouTube URL is required.' };
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return { ok: false, error: 'YouTube URL must use HTTPS without embedded credentials.' };
+  }
+  if (!ALLOWED_YOUTUBE_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return { ok: false, error: 'YouTube URL must be on youtube.com or youtu.be.' };
+  }
+  return { ok: true, value: parsed.toString() };
+}
+
+export function validateNccaUrl(raw: unknown): ValidationResult {
+  const str = String(raw ?? '').trim();
+  if (!str) return { ok: true, value: '' };
+  if (str.length > 500) {
+    return { ok: false, error: 'Scorecard URL is too long (max 500 characters).' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(str);
+  } catch {
+    return { ok: false, error: 'Scorecard URL must be a valid HTTPS link.' };
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return { ok: false, error: 'Scorecard URL must use HTTPS without embedded credentials.' };
+  }
+  if (!ALLOWED_NCCA_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return { ok: false, error: 'Scorecard URL must be on nccacricket.org or cricclubs.com.' };
+  }
+  return { ok: true, value: parsed.toString() };
+}
+
+export function validateMusic(raw: unknown): ValidationResult {
+  const str = String(raw ?? '').trim() || 'default_hype_beat.wav';
+  if (!ALLOWED_MUSIC.has(str)) {
+    return { ok: false, error: 'Invalid music track selection.' };
+  }
+  return { ok: true, value: str };
+}
+
+export function validatePlayerName(raw: unknown): ValidationResult {
+  const str = String(raw ?? '').trim();
+  if (!str) return { ok: true, value: '' };
+  if (!PLAYER_NAME_RE.test(str)) {
+    return {
+      ok: false,
+      error: "Player spotlight must be 1–60 characters starting with a letter/number (letters, numbers, spaces, ., ', -).",
+    };
+  }
+  return { ok: true, value: str };
+}
+
+export function isAllowedDownloadRedirect(location: string): boolean {
+  try {
+    const parsed = new URL(location);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'github.com' ||
+      host.endsWith('.github.com') ||
+      host.endsWith('.githubusercontent.com') ||
+      host.endsWith('.blob.core.windows.net')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
+}
+
+function redactSecrets(line: string): string {
+  return line
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '[REDACTED]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9]+\b/g, '[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._\-+/=]+\b/gi, 'Bearer [REDACTED]')
+    .replace(/\b(Cookie|Set-Cookie):\s*[^\s;]+/gi, '$1: [REDACTED]')
+    .replace(/\b(YT_COOKIES_B64|GITHUB_HIGHLIGHTS_TOKEN|SESSION_SECRET|NETLIFY_AUTH_TOKEN)=\S+/g, '$1=[REDACTED]');
+}
+
+export function formatLogLines(rawText: string, maxLines = 160): string[] {
+  const cleaned = stripAnsi(rawText);
+  const out: string[] = [];
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const m = line.match(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})\.\d+Z\s?(.*)$/);
+    const body = m ? m[2] : line;
+    if (body.startsWith('##[endgroup]') || body.startsWith('##[debug]')) continue;
+    const prettyBody = redactSecrets(body.replace(/^##\[group\]/, '▸ '));
+    out.push(m ? `[${m[1]}] ${prettyBody}` : prettyBody);
+  }
+  return out.slice(-maxLines);
+}
+
+async function readResponseTailUtf8(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) {
+    const txt = await res.text();
+    return txt.length > maxBytes ? txt.slice(-maxBytes) : txt;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+    chunks.push(value);
+    totalBytes += value.byteLength;
+    while (totalBytes > maxBytes && chunks.length > 1) {
+      const dropped = chunks.shift()!;
+      totalBytes -= dropped.byteLength;
+    }
+  }
+
+  const combined = new Uint8Array(Math.min(totalBytes, maxBytes));
+  if (totalBytes <= maxBytes) {
+    let offset = 0;
+    for (const c of chunks) {
+      combined.set(c, offset);
+      offset += c.byteLength;
+    }
+  } else {
+    // Only a single oversized chunk remains; keep its trailing maxBytes
+    const last = chunks[chunks.length - 1];
+    combined.set(last.subarray(last.byteLength - maxBytes));
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(combined);
+}
+
+async function verifyRunBelongsToWorkflow(
+  repo: string,
+  workflow: string,
+  token: string,
+  runId: number
+): Promise<boolean> {
+  if (!Number.isFinite(runId) || runId <= 0) return false;
+  const cacheKey = `${repo}:${workflow}`;
+  if (runsCache && runsCache.cacheKey === cacheKey && runsCache.runIds.has(runId)) {
+    return true;
+  }
+  const res = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, {
+    headers: ghHeaders(token),
+  });
+  if (!res.ok) return false;
+  const runData = (await res.json()) as Record<string, unknown>;
+  const path = String(runData.path || '');
+  return path === `.github/workflows/${workflow}` || path.endsWith(`/${workflow}`);
+}
+
+async function verifyArtifactBelongsToWorkflow(
+  repo: string,
+  workflow: string,
+  token: string,
+  artifactId: string
+): Promise<'ok' | 'not_found' | 'forbidden'> {
+  const res = await fetch(`https://api.github.com/repos/${repo}/actions/artifacts/${artifactId}`, {
+    headers: ghHeaders(token),
+  });
+  if (res.status === 404 || res.status === 410) return 'not_found';
+  if (!res.ok) return 'forbidden';
+  const art = (await res.json()) as Record<string, unknown>;
+  if (art.expired) return 'not_found';
+  const wfRun = art.workflow_run as Record<string, unknown> | undefined;
+  const runId = Number(wfRun?.id || 0);
+  if (!runId) return 'forbidden';
+  const belongs = await verifyRunBelongsToWorkflow(repo, workflow, token, runId);
+  return belongs ? 'ok' : 'forbidden';
+}
+
+async function handleGet(event: HandlerEvent) {
+  const { token, repo, workflow, ref } = getConfig();
+  const actionsUrl = `https://github.com/${repo}/actions/workflows/${workflow}`;
+  const query = event.queryStringParameters || {};
+
+  if (!token) {
+    return jsonResponse(200, {
+      configured: false,
+      repo,
+      workflow,
+      ref,
+      actions_url: actionsUrl,
+      runs: [],
+    });
+  }
+
+  // 1. Direct artifact download via GitHub signed 302 redirect (bypasses repo login & 6MB function body limits)
+  const dlArtifactId = (query.artifactId || '').trim();
+  if (query.download === '1' && /^\d+$/.test(dlArtifactId)) {
+    try {
+      const ownership = await verifyArtifactBelongsToWorkflow(repo, workflow, token, dlArtifactId);
+      if (ownership !== 'ok') {
+        return jsonResponse(404, { error: 'Artifact not found or expired.' });
+      }
+      const res = await fetch(
+        `https://api.github.com/repos/${repo}/actions/artifacts/${dlArtifactId}/zip`,
+        { headers: ghHeaders(token), redirect: 'manual' }
+      );
+      const location = res.headers.get('location') || '';
+      if (res.status >= 300 && res.status < 400 && location) {
+        if (!isAllowedDownloadRedirect(location)) {
+          console.error('highlights-jobs: rejected unexpected redirect host', location.slice(0, 120));
+          return jsonResponse(502, { error: 'Unexpected download redirect received from GitHub.' });
+        }
+        return {
+          statusCode: 302,
+          headers: {
+            Location: location,
+            'Cache-Control': 'no-store, private',
+            Vary: 'Cookie, Authorization',
+          },
+          body: '',
+        };
+      }
+      if (res.status === 404 || res.status === 410) {
+        return jsonResponse(404, { error: 'Artifact has been deleted or expired.' });
+      }
+      const txt = await res.text().catch(() => '');
+      console.error(`highlights-jobs: download link failed (${res.status}):`, txt.slice(0, 300));
+      return jsonResponse(502, { error: `Could not fetch download link (HTTP ${res.status}).` });
+    } catch (err) {
+      console.error('highlights-jobs: download error:', err);
+      return jsonResponse(500, { error: 'Could not prepare artifact download.' });
+    }
+  }
+
+  // 2. Job console log viewer (server-proxied so non-repo Social Media Managers can read progress/error logs)
+  const logJobId = (query.jobId || '').trim();
+  if (query.logs === '1' && /^\d+$/.test(logJobId)) {
+    try {
+      // Verify the requested job belongs to render-reel.yml (prevents cross-workflow IDOR)
+      const jobMetaRes = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${logJobId}`, {
+        headers: ghHeaders(token),
+      });
+      if (jobMetaRes.status === 404 || jobMetaRes.status === 410) {
+        return jsonResponse(404, { ok: false, error: 'Render job not found.' });
+      }
+      if (!jobMetaRes.ok) {
+        console.error(`highlights-jobs: job lookup failed (${jobMetaRes.status})`);
+        return jsonResponse(502, { ok: false, error: `Could not inspect render job (HTTP ${jobMetaRes.status}).` });
+      }
+      const jobMeta = (await jobMetaRes.json()) as Record<string, unknown>;
+      const belongs = await verifyRunBelongsToWorkflow(repo, workflow, token, Number(jobMeta.run_id || 0));
+      if (!belongs) {
+        return jsonResponse(404, { ok: false, error: 'Render job not found.' });
+      }
+
+      const res = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${logJobId}/logs`, {
+        headers: ghHeaders(token),
+        redirect: 'follow',
+      });
+      if (res.status === 404 || res.status === 410) {
+        return jsonResponse(200, {
+          ok: true,
+          pending: true,
+          lines: [],
+          message:
+            'Console logs become available once the cloud runner finishes this job. Live step progress is shown above.',
+        });
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        console.error(`highlights-jobs: logs fetch failed (${res.status}):`, txt.slice(0, 300));
+        return jsonResponse(502, { ok: false, error: `Could not load logs (HTTP ${res.status}).` });
+      }
+      const rawTail = await readResponseTailUtf8(res, MAX_LOG_BYTES);
+      return jsonResponse(200, { ok: true, pending: false, lines: formatLogLines(rawTail, 160) });
+    } catch (err) {
+      console.error('highlights-jobs: logs error:', err);
+      return jsonResponse(500, { ok: false, error: 'Could not load console logs.' });
+    }
+  }
+
+  // 3. Recent workflow runs + step progress + active artifacts (short 5s TTL cache to protect GitHub PAT rate limits)
+  const cacheKey = `${repo}:${workflow}`;
+  const forceFresh = query.fresh === '1';
+  if (!forceFresh && runsCache && runsCache.cacheKey === cacheKey && Date.now() - runsCache.at < RUNS_CACHE_TTL_MS) {
+    return jsonResponse(200, runsCache.payload);
+  }
+
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=8`,
+      { headers: ghHeaders(token) }
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      console.error(`highlights-jobs: runs list failed (${res.status}):`, txt.slice(0, 300));
+      return jsonResponse(200, {
+        configured: true,
+        repo,
+        workflow,
+        ref,
+        actions_url: actionsUrl,
+        runs: [],
+        error: `GitHub API returned HTTP ${res.status}. Verify GITHUB_HIGHLIGHTS_TOKEN permissions.`,
+      });
+    }
+
+    const data = (await res.json()) as { workflow_runs?: Array<Record<string, unknown>> };
+    const rawRuns = data.workflow_runs || [];
+    const runIds = new Set<number>();
+
+    const runs = await Promise.all(
+      rawRuns.map(async (r, idx) => {
+        const runId = Number(r.id || 0);
+        if (runId) runIds.add(runId);
+
+        let artifacts: Array<{ id: number; name: string; size_mb: number; expired: boolean }> = [];
+        let jobId: number | null = null;
+        let currentStep = '';
+        let completedSteps = 0;
+        let totalSteps = 0;
+        let progressPct = r.status === 'completed' ? 100 : r.status === 'queued' ? 4 : 10;
+        let steps: Array<{
+          number: number;
+          name: string;
+          status: string;
+          conclusion: string | null;
+          started_at: string | null;
+          completed_at: string | null;
+        }> = [];
+
+        // Fetch artifacts only for successful completed runs; fetch jobs for active runs + top 3 recent runs
+        const shouldFetchArtifacts = Boolean(runId) && r.status === 'completed' && r.conclusion === 'success';
+        const shouldFetchJobs = Boolean(runId) && (r.status !== 'completed' || idx < 3);
+
+        const [artData, jobsData] = await Promise.all([
+          shouldFetchArtifacts
+            ? fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}/artifacts`, {
+                headers: ghHeaders(token),
+              })
+                .then((resA) => (resA.ok ? resA.json() : null))
+                .catch(() => null)
+            : Promise.resolve(null),
+          shouldFetchJobs
+            ? fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}/jobs`, {
+                headers: ghHeaders(token),
+              })
+                .then((resJ) => (resJ.ok ? resJ.json() : null))
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        if (artData && Array.isArray(artData.artifacts)) {
+          artifacts = artData.artifacts
+            .filter((a: Record<string, unknown>) => !a.expired)
+            .map((a: Record<string, unknown>) => ({
+              id: Number(a.id),
+              name: String(a.name || 'artifact'),
+              size_mb: Math.round((Number(a.size_in_bytes || 0) / (1024 * 1024)) * 10) / 10,
+              expired: Boolean(a.expired),
+            }));
+        }
+
+        const primaryJob = Array.isArray(jobsData?.jobs) ? jobsData.jobs[0] : null;
+        if (primaryJob) {
+          jobId = Number(primaryJob.id) || null;
+          const rawSteps: Array<Record<string, unknown>> = Array.isArray(primaryJob.steps) ? primaryJob.steps : [];
+          const visibleSteps = rawSteps.filter((s) => {
+            const nm = String(s.name || '');
+            return nm && !nm.startsWith('Set up job') && !nm.startsWith('Complete job') && !nm.startsWith('Post ');
+          });
+          steps = visibleSteps.map((s) => ({
+            number: Number(s.number || 0),
+            name: String(s.name || ''),
+            status: String(s.status || 'queued'),
+            conclusion: s.conclusion ? String(s.conclusion) : null,
+            started_at: s.started_at ? String(s.started_at) : null,
+            completed_at: s.completed_at ? String(s.completed_at) : null,
+          }));
+          totalSteps = steps.length;
+          completedSteps = steps.filter((s) => s.status === 'completed').length;
+          const active = steps.find((s) => s.status === 'in_progress');
+          const failed = steps.find((s) => s.conclusion === 'failure');
+          if (active) {
+            currentStep = active.name;
+            progressPct =
+              totalSteps > 0 ? Math.min(95, Math.max(8, Math.round(((completedSteps + 0.5) / totalSteps) * 100))) : 25;
+          } else if (failed) {
+            currentStep = `Failed at: ${failed.name}`;
+            progressPct = totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : 100;
+          } else if (r.status === 'completed') {
+            currentStep = r.conclusion === 'success' ? 'Reel ready to download' : String(r.conclusion || 'Completed');
+            progressPct = 100;
+          } else if (r.status === 'queued') {
+            currentStep = 'Waiting for cloud runner…';
+            progressPct = 5;
+          }
+        } else if (r.status === 'queued') {
+          currentStep = 'Waiting for cloud runner…';
+        }
+
+        return {
+          id: runId,
+          job_id: jobId,
+          status: r.status,
+          conclusion: r.conclusion,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+          display_title: r.display_title || r.name || 'Render Cricket Highlights Reel',
+          current_step: currentStep,
+          completed_steps: completedSteps,
+          total_steps: totalSteps,
+          progress_pct: progressPct,
+          steps,
+          artifacts,
+        };
+      })
+    );
+
+    const payload = { configured: true, repo, workflow, ref, actions_url: actionsUrl, runs };
+    runsCache = { at: Date.now(), cacheKey, runIds, payload };
+    return jsonResponse(200, payload);
+  } catch (err) {
+    console.error('highlights-jobs: list error:', err);
+    return jsonResponse(200, {
+      configured: true,
+      repo,
+      workflow,
+      ref,
+      actions_url: actionsUrl,
+      runs: [],
+      error: 'Could not reach GitHub Actions API.',
+    });
+  }
+}
+
+async function handlePost(event: HandlerEvent, requesterName: string) {
+  if (!isSameOriginRequest(event)) {
+    return jsonResponse(403, { error: 'Forbidden: cross-origin request rejected.' });
+  }
+
+  const contentType = getHeader(event.headers, 'content-type').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return jsonResponse(415, { error: 'Content-Type must be application/json.' });
+  }
+
+  const { token, repo, workflow, ref } = getConfig();
+  if (!token) {
+    return jsonResponse(400, {
+      error:
+        'GITHUB_HIGHLIGHTS_TOKEN is not configured in Netlify environment variables (or local .env). Create a fine-grained GitHub PAT with Actions: Read & Write on kchetan/cricket-highlights.',
+    });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(event.body || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { error: 'Invalid JSON request body.' });
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse(400, { error: 'Invalid JSON request body.' });
+  }
+
+  const ytCheck = validateYouTubeUrl(body.youtube_url);
+  if (!ytCheck.ok) return jsonResponse(400, { error: ytCheck.error });
+
+  const nccaCheck = validateNccaUrl(body.ncca_url);
+  if (!nccaCheck.ok) return jsonResponse(400, { error: nccaCheck.error });
+
+  const musicCheck = validateMusic(body.music);
+  if (!musicCheck.ok) return jsonResponse(400, { error: musicCheck.error });
+
+  const playerCheck = validatePlayerName(body.player);
+  if (!playerCheck.ok) return jsonResponse(400, { error: playerCheck.error });
+
+  const rawMode = String(body.mode ?? 'gscc-only').trim() || 'gscc-only';
+  if (!ALLOWED_MODES.has(rawMode)) {
+    return jsonResponse(400, { error: 'Invalid highlight scope.' });
+  }
+
+  const rawInnings = String(body.innings ?? '').trim();
+  if (!ALLOWED_INNINGS.has(rawInnings)) {
+    return jsonResponse(400, { error: 'Invalid innings filter (must be empty, 1, or 2).' });
+  }
+
+  // Concurrency guard: prevent accidental double-submits or runner exhaustion
+  try {
+    const activeRes = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=10`,
+      { headers: ghHeaders(token) }
+    );
+    if (activeRes.ok) {
+      const activeData = (await activeRes.json()) as { workflow_runs?: Array<Record<string, unknown>> };
+      const activeCount = (activeData.workflow_runs || []).filter((r) => r.status !== 'completed').length;
+      if (activeCount >= MAX_CONCURRENT_RUNS) {
+        return jsonResponse(429, {
+          error: `${activeCount} renders are already queued or running. Please wait for one to finish before starting another.`,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('highlights-jobs: active-run check skipped due to error:', err);
+  }
+
+  const jobId = randomBytes(5).toString('hex');
+  const inputs = {
+    job_id: jobId,
+    youtube_url: ytCheck.value,
+    ncca_url: nccaCheck.value,
+    mode: rawMode,
+    music: musicCheck.value,
+    no_ground_audio: String(Boolean(body.no_ground_audio)).toLowerCase(),
+    neutral: String(Boolean(body.neutral)).toLowerCase(),
+    player: playerCheck.value,
+    innings: rawInnings,
+    requested_by: requesterName,
+  };
+
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`,
+      {
+        method: 'POST',
+        headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ref, inputs }),
+      }
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      console.error(`highlights-jobs: dispatch failed (${res.status}):`, txt.slice(0, 300));
+      return jsonResponse(502, { error: `Could not start cloud render (GitHub HTTP ${res.status}).` });
+    }
+
+    runsCache = null;
+    return jsonResponse(201, {
+      id: jobId,
+      status: 'dispatched',
+      stage: `Render started by ${requesterName}`,
+      requested_by: requesterName,
+      logs: [`Dispatched by ${requesterName} (${workflow}, job #${jobId}).`],
+    });
+  } catch (err) {
+    console.error('highlights-jobs: dispatch error:', err);
+    return jsonResponse(500, { error: 'Could not reach GitHub Actions to start render.' });
+  }
+}
+
+async function handleDelete(event: HandlerEvent) {
+  if (!isSameOriginRequest(event)) {
+    return jsonResponse(403, { error: 'Forbidden: cross-origin request rejected.' });
+  }
+
+  const { token, repo, workflow } = getConfig();
+  if (!token) {
+    return jsonResponse(400, { error: 'GITHUB_HIGHLIGHTS_TOKEN is not configured.' });
+  }
+
+  const artifactId = (event.queryStringParameters?.artifactId || '').trim();
+  if (!/^\d+$/.test(artifactId)) {
+    return jsonResponse(400, { error: 'A numeric artifactId query parameter is required.' });
+  }
+
+  try {
+    const ownership = await verifyArtifactBelongsToWorkflow(repo, workflow, token, artifactId);
+    if (ownership === 'not_found') {
+      runsCache = null;
+      return jsonResponse(200, { ok: true, deleted_artifact_id: Number(artifactId), already_deleted: true });
+    }
+    if (ownership === 'forbidden') {
+      return jsonResponse(404, { error: 'Artifact not found.' });
+    }
+
+    const res = await fetch(`https://api.github.com/repos/${repo}/actions/artifacts/${artifactId}`, {
+      method: 'DELETE',
+      headers: ghHeaders(token),
+    });
+    if (res.status === 204 || res.ok) {
+      runsCache = null;
+      return jsonResponse(200, { ok: true, deleted_artifact_id: Number(artifactId) });
+    }
+    if (res.status === 404) {
+      runsCache = null;
+      return jsonResponse(200, { ok: true, deleted_artifact_id: Number(artifactId), already_deleted: true });
+    }
+    const txt = await res.text().catch(() => '');
+    console.error(`highlights-jobs: delete artifact failed (${res.status}):`, txt.slice(0, 300));
+    return jsonResponse(502, { error: `Could not delete artifact (GitHub HTTP ${res.status}).` });
+  } catch (err) {
+    console.error('highlights-jobs: delete error:', err);
+    return jsonResponse(500, { error: 'Could not delete artifact.' });
+  }
+}
+
+/**
+ * Highlights Studio Cloud Render API (Super Admins & Social Media Managers only).
+ * - GET    /.netlify/functions/highlights-jobs[?jobId=<id>&logs=1 | ?artifactId=<id>&download=1]
+ * - POST   /.netlify/functions/highlights-jobs
+ * - DELETE /.netlify/functions/highlights-jobs?artifactId=<id>
+ */
+export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+  const method = (event.httpMethod || '').toUpperCase();
+  if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') {
+    return jsonResponse(405, { error: 'Method not allowed.' });
+  }
+
+  const session = sessionFromHeaders(event.headers);
+  if (!session) {
+    return jsonResponse(401, { error: 'Authentication required.' });
+  }
+
+  const { allowed, requesterName } = await getHighlightsAccess(session);
+  if (!allowed) {
+    return jsonResponse(403, {
+      error: 'Forbidden: Highlights Studio is restricted to Super Admins and Social Media Managers.',
+    });
+  }
+
+  if (method === 'GET') return handleGet(event);
+  if (method === 'POST') return handlePost(event, requesterName);
+  return handleDelete(event);
+};

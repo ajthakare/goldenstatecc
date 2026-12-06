@@ -207,6 +207,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `/admin/winter-checkin`, `/admin/summer-feedback` | Winter Check-In responses and Summer feedback: list, CSV export, delete. Hidden from admins on a restricted list in `src/config.ts` |
 | `/admin/rules` | Rules Assistant (see below) |
 | `/admin/stream` | Live Stream: set or clear each team's CricClubs match ID for its stream overlay, copy the overlay and ticker links |
+| `/admin/highlights` | Highlights Studio (Super Admins + admins holding the `Social Media Manager` club role only; `/highlights` redirects here; hidden from general admins): dispatches and tracks 9:16 Instagram Highlights Reel renders via `highlights-jobs` (`kchetan/cricket-highlights` `render-reel.yml`), with live step progress, server-proxied console logs, signed direct artifact downloads, and artifact cleanup |
 | `/admin/audit-logs` | Super admin only: browse by month, search, delete old logs |
 
 ### Winter Check-In / Summer feedback
@@ -476,6 +477,7 @@ touch local-debug/scripts/check-data-integrity.js
 - `ANTHROPIC_API_KEY` - Rules Assistant (secret; key scoped to the `gscc-rules` workspace). `RULES_MODEL` optionally overrides the model
 - `RECAPTCHA_SECRET_KEY` - Member registration captcha
 - `BACKUP_GITHUB_TOKEN` - Weekly data backup
+- `GITHUB_HIGHLIGHTS_TOKEN` - Highlights Studio (`highlights-jobs`): fine-grained GitHub PAT with `Actions: Read and write` scoped to `kchetan/cricket-highlights`
 - `YOUTUBE_API_KEY` (and optional `YOUTUBE_CHANNEL_HANDLE`) - YouTube in the social feed
 - `WINTER_CHECKIN_MEMBERS_OPEN`, `PUBLIC_DISABLE_UPLOADS` - Feature switches
 

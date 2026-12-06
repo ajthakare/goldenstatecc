@@ -29,6 +29,9 @@ if (cookieHeader) {
       canAccessHighlights = !!data.user?.canAccessHighlights;
       canAccessFinance = !!data.user?.canAccessFinance;
       resolvedViaFunction = true;
+    } else if (response.status === 401 || response.status === 403) {
+      authenticated = false;
+      resolvedViaFunction = true;
     }
   } catch {
     resolvedViaFunction = false;
@@ -94,13 +97,13 @@ if (!canAccessHighlights) {
         <form id="reel-form">
           <div class="hl-field">
             <label for="youtube_url">YouTube Match Link *</label>
-            <input type="url" id="youtube_url" required placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." />
+            <input type="url" id="youtube_url" required maxlength="500" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." />
             <div class="hl-hint">Supports <code>?t=1234</code> start offsets to skip pre-match warmups.</div>
           </div>
 
           <div class="hl-field">
             <label for="ncca_url">NCCA / CricClubs Scorecard Link (Optional)</label>
-            <input type="url" id="ncca_url" placeholder="https://nccacricket.org/match/... or https://cricclubs.com/..." />
+            <input type="url" id="ncca_url" maxlength="500" placeholder="https://www.nccacricket.org/NCCA/results/... or https://cricclubs.com/..." />
             <div class="hl-hint">If omitted or Cloudflare-protected, automatically falls back to score-ticker OCR.</div>
           </div>
 
@@ -125,7 +128,7 @@ if (!canAccessHighlights) {
           <div class="hl-row-2">
             <div class="hl-field">
               <label for="player">Player Spotlight (Optional)</label>
-              <input type="text" id="player" placeholder="Leave blank for full team reel" />
+              <input type="text" id="player" maxlength="60" placeholder="Leave blank for full team reel" />
             </div>
             <div class="hl-field">
               <label for="innings">Innings Filter</label>
@@ -596,12 +599,16 @@ if (!canAccessHighlights) {
 
 <script>
   const $ = (id: string) => document.getElementById(id);
+  const API_BASE = '/.netlify/functions/highlights-jobs';
 
   let activeDispatchedJobId = '';
   let activeDispatchedBy = '';
   let pollTimer: number | null = null;
+  let isLoadingRuns = false;
+  let lastHasActiveRun = false;
   const openLogJobIds = new Set<string>();
   const logCache = new Map<string, string>();
+  const pendingLogNote = '<span class="hl-log-note">Console logs become available once the cloud runner finishes this job. Live step progress is shown above.</span>';
 
   function escHtml(str: unknown): string {
     return String(str ?? '')
@@ -610,6 +617,18 @@ if (!canAccessHighlights) {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function handleAuthStatus(status: number): boolean {
+    if (status === 401) {
+      window.location.href = '/admin/login';
+      return true;
+    }
+    if (status === 403) {
+      window.location.href = '/admin/availability';
+      return true;
+    }
+    return false;
   }
 
   function formatElapsed(startIso: string | null, endIso?: string | null): string {
@@ -625,7 +644,7 @@ if (!canAccessHighlights) {
 
   function renderStepsHtml(run: any): string {
     const steps: any[] = Array.isArray(run.steps) ? run.steps : [];
-    const pct = typeof run.progress_pct === 'number' ? run.progress_pct : 0;
+    const pct = typeof run.progress_pct === 'number' && Number.isFinite(run.progress_pct) ? run.progress_pct : 0;
     const isCompleted = run.status === 'completed';
     const isFailed = isCompleted && run.conclusion && run.conclusion !== 'success';
     const fillClass = isFailed ? ' failed' : isCompleted ? ' done' : '';
@@ -669,6 +688,31 @@ if (!canAccessHighlights) {
     </div>`;
   }
 
+  async function fetchJobLogs(jobId: string, containerEl: HTMLElement) {
+    if (!jobId) return;
+    containerEl.innerHTML = '<span class="hl-log-note">Loading console logs…</span>';
+    try {
+      const res = await fetch(`${API_BASE}?jobId=${encodeURIComponent(jobId)}&logs=1`);
+      if (handleAuthStatus(res.status)) return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Could not load logs (${res.status})`);
+      }
+      if (data.pending || !Array.isArray(data.lines) || !data.lines.length) {
+        const msg = data.message || 'Logs are not ready yet — live step progress is shown above.';
+        // Do NOT cache pending messages so logs automatically populate once the job completes
+        containerEl.innerHTML = `<span class="hl-log-note">${escHtml(msg)}</span>`;
+      } else {
+        const html = escHtml(data.lines.join('\n'));
+        logCache.set(jobId, html);
+        containerEl.innerHTML = html;
+        containerEl.scrollTop = containerEl.scrollHeight;
+      }
+    } catch (err) {
+      containerEl.innerHTML = `<span style="color:#FCA5A5;">${escHtml(err instanceof Error ? err.message : String(err))}</span>`;
+    }
+  }
+
   async function toggleJobLogs(jobId: string, containerEl: HTMLElement, btnEl: HTMLButtonElement) {
     if (!jobId) return;
     if (openLogJobIds.has(jobId)) {
@@ -681,32 +725,13 @@ if (!canAccessHighlights) {
     openLogJobIds.add(jobId);
     containerEl.style.display = 'block';
     btnEl.textContent = 'Hide Logs';
-    containerEl.innerHTML = '<span class="hl-log-note">Loading console logs…</span>';
-
-    try {
-      const res = await fetch(`/api/highlights-jobs?jobId=${encodeURIComponent(jobId)}&logs=1`);
-      if (res.status === 401) {
-        window.location.href = '/admin/login';
-        return;
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `Could not load logs (${res.status})`);
-      }
-      if (data.pending || !Array.isArray(data.lines) || !data.lines.length) {
-        const msg = data.message || 'Logs are not ready yet — live step progress is shown above.';
-        const html = `<span class="hl-log-note">${escHtml(msg)}</span>`;
-        logCache.set(jobId, html);
-        containerEl.innerHTML = html;
-      } else {
-        const html = escHtml(data.lines.join('\n'));
-        logCache.set(jobId, html);
-        containerEl.innerHTML = html;
-        containerEl.scrollTop = containerEl.scrollHeight;
-      }
-    } catch (err) {
-      containerEl.innerHTML = `<span style="color:#FCA5A5;">${escHtml(err instanceof Error ? err.message : String(err))}</span>`;
+    const cached = logCache.get(jobId);
+    if (cached) {
+      containerEl.innerHTML = cached;
+      containerEl.scrollTop = containerEl.scrollHeight;
+      return;
     }
+    await fetchJobLogs(jobId, containerEl);
   }
 
   function updateDispatchedJobBoxFromRuns(runs: any[]) {
@@ -736,17 +761,19 @@ if (!canAccessHighlights) {
     const dlButtons = arts
       .map(
         (a) =>
-          `<a class="hl-dl-btn" href="/api/highlights-jobs?artifactId=${encodeURIComponent(a.id)}&download=1">⬇ Download ${escHtml(a.name)} (${escHtml(a.size_mb)} MB)</a>`
+          `<a class="hl-dl-btn" rel="noopener" href="${API_BASE}?artifactId=${encodeURIComponent(a.id)}&download=1">⬇ Download ${escHtml(a.name)} (${escHtml(a.size_mb)} MB)</a>`
       )
       .join(' ');
-    const logBtn = matched.job_id
-      ? `<button type="button" class="hl-btn-secondary hl-btn-sm" id="job-box-log-btn" data-job-id="${escHtml(matched.job_id)}">${openLogJobIds.has(String(matched.job_id)) ? 'Hide Logs' : 'View Logs'}</button>`
+    const jobIdStr = matched.job_id ? String(matched.job_id) : '';
+    const logsOpen = Boolean(jobIdStr && openLogJobIds.has(jobIdStr));
+    const logBtn = jobIdStr
+      ? `<button type="button" class="hl-btn-secondary hl-btn-sm" id="job-box-log-btn" data-job-id="${escHtml(jobIdStr)}">${logsOpen ? 'Hide Logs' : 'View Logs'}</button>`
       : '';
 
     extra.innerHTML = `
       ${renderStepsHtml(matched)}
       ${dlButtons || logBtn ? `<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">${dlButtons}${logBtn}</div>` : ''}
-      ${matched.job_id ? `<div class="hl-log-box" id="job-box-log-panel" style="display:${openLogJobIds.has(String(matched.job_id)) ? 'block' : 'none'};">${logCache.get(String(matched.job_id)) || ''}</div>` : ''}
+      ${jobIdStr ? `<div class="hl-log-box" id="job-box-log-panel" style="display:${logsOpen ? 'block' : 'none'};">${logCache.get(jobIdStr) || (logsOpen ? pendingLogNote : '')}</div>` : ''}
     `;
 
     const jbLogBtn = $('job-box-log-btn') as HTMLButtonElement | null;
@@ -755,20 +782,33 @@ if (!canAccessHighlights) {
       jbLogBtn.addEventListener('click', () => {
         toggleJobLogs(jbLogBtn.dataset.jobId || '', jbLogPanel, jbLogBtn);
       });
+      if (logsOpen && isDone && jobIdStr && !logCache.has(jobIdStr)) {
+        fetchJobLogs(jobIdStr, jbLogPanel);
+      }
     }
   }
 
   function scheduleAutoPoll(hasActiveRun: boolean) {
+    lastHasActiveRun = hasActiveRun;
     if (pollTimer !== null) {
       window.clearTimeout(pollTimer);
       pollTimer = null;
     }
-    if (hasActiveRun || activeDispatchedJobId) {
+    if ((hasActiveRun || activeDispatchedJobId) && !document.hidden) {
       pollTimer = window.setTimeout(() => {
-        loadRecentRenders();
+        loadRecentRenders(false);
       }, 8000);
     }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && (lastHasActiveRun || activeDispatchedJobId)) {
+      loadRecentRenders(false);
+    } else if (document.hidden && pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  });
 
   async function deleteArtifact(
     artifactId: string,
@@ -786,18 +826,15 @@ if (!canAccessHighlights) {
     btnEl.textContent = 'Deleting…';
 
     try {
-      const res = await fetch(`/api/highlights-jobs?artifactId=${encodeURIComponent(artifactId)}`, {
+      const res = await fetch(`${API_BASE}?artifactId=${encodeURIComponent(artifactId)}`, {
         method: 'DELETE',
       });
+      if (handleAuthStatus(res.status)) return;
       const data = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        window.location.href = '/admin/login';
-        return;
-      }
       if (!res.ok) {
         throw new Error(data.error || `Failed to delete artifact (${res.status})`);
       }
-      await loadRecentRenders();
+      await loadRecentRenders(true);
     } catch (err) {
       alert(err instanceof Error ? err.message : String(err));
       btnEl.disabled = false;
@@ -805,7 +842,8 @@ if (!canAccessHighlights) {
     }
   }
 
-  async function loadRecentRenders() {
+  async function loadRecentRenders(forceFresh = false) {
+    if (isLoadingRuns) return;
     const list = $('cloud-runs-list');
     const dot = $('api-dot');
     const statusText = $('api-status-text');
@@ -813,16 +851,10 @@ if (!canAccessHighlights) {
     const submitBtn = $('submit-btn') as HTMLButtonElement | null;
     if (!list || !dot || !statusText || !offlineBanner) return;
 
+    isLoadingRuns = true;
     try {
-      const res = await fetch('/api/highlights-jobs');
-      if (res.status === 401) {
-        window.location.href = '/admin/login';
-        return;
-      }
-      if (res.status === 403) {
-        window.location.href = '/admin/availability';
-        return;
-      }
+      const res = await fetch(forceFresh ? `${API_BASE}?fresh=1` : API_BASE);
+      if (handleAuthStatus(res.status)) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const configured = Boolean(data.configured);
@@ -834,6 +866,7 @@ if (!canAccessHighlights) {
         if (submitBtn) submitBtn.disabled = true;
         list.innerHTML =
           '<div class="hl-muted">Configure <code>GITHUB_HIGHLIGHTS_TOKEN</code> to enable cloud renders.</div>';
+        scheduleAutoPoll(false);
         return;
       }
 
@@ -846,6 +879,7 @@ if (!canAccessHighlights) {
 
       if (data.error) {
         list.innerHTML = `<div style="font-size:13px;color:#991B1B;background:#FEF2F2;border:1px solid #FECACA;padding:10px 12px;border-radius:8px;">${escHtml(data.error)}</div>`;
+        scheduleAutoPoll(false);
         return;
       }
 
@@ -865,6 +899,8 @@ if (!canAccessHighlights) {
         }
       }
 
+      const completedOpenJobIds: string[] = [];
+
       list.innerHTML = runs
         .map((r: any) => {
           const state = r.status === 'completed' ? r.conclusion || 'completed' : r.status;
@@ -872,7 +908,10 @@ if (!canAccessHighlights) {
           const when = r.created_at ? new Date(r.created_at).toLocaleString() : '';
           const artifacts = Array.isArray(r.artifacts) ? r.artifacts : [];
           const jobIdStr = r.job_id ? String(r.job_id) : '';
-          const logsOpen = jobIdStr && openLogJobIds.has(jobIdStr);
+          const logsOpen = Boolean(jobIdStr && openLogJobIds.has(jobIdStr));
+          if (logsOpen && r.status === 'completed' && !logCache.has(jobIdStr)) {
+            completedOpenJobIds.push(jobIdStr);
+          }
 
           const showProgress =
             r.status !== 'completed' || (r.conclusion && r.conclusion !== 'success' && Array.isArray(r.steps) && r.steps.length > 0);
@@ -888,7 +927,8 @@ if (!canAccessHighlights) {
                     <span class="hl-artifact-size">${escHtml(a.size_mb)} MB</span>
                     <a
                       class="hl-dl-btn"
-                      href="/api/highlights-jobs?artifactId=${encodeURIComponent(a.id)}&download=1"
+                      rel="noopener"
+                      href="${API_BASE}?artifactId=${encodeURIComponent(a.id)}&download=1"
                     >⬇ Download (.zip)</a>
                     <button
                       type="button"
@@ -910,7 +950,7 @@ if (!canAccessHighlights) {
             ? `<button type="button" class="hl-btn-secondary hl-btn-sm hl-log-btn" data-job-id="${escHtml(jobIdStr)}">${logsOpen ? 'Hide Logs' : 'View Logs'}</button>`
             : '';
           const logBoxHtml = jobIdStr
-            ? `<div class="hl-log-box" data-log-panel="${escHtml(jobIdStr)}" style="display:${logsOpen ? 'block' : 'none'};">${logCache.get(jobIdStr) || ''}</div>`
+            ? `<div class="hl-log-box" data-log-panel="${escHtml(jobIdStr)}" style="display:${logsOpen ? 'block' : 'none'};">${logCache.get(jobIdStr) || (logsOpen ? pendingLogNote : '')}</div>`
             : '';
 
           return `<div class="hl-run-card">
@@ -952,11 +992,19 @@ if (!canAccessHighlights) {
         });
       });
 
+      // Auto-load final logs for any open panel whose run just finished
+      for (const jid of completedOpenJobIds) {
+        const panel = list.querySelector<HTMLElement>(`[data-log-panel="${CSS.escape(jid)}"]`);
+        if (panel) fetchJobLogs(jid, panel);
+      }
+
       scheduleAutoPoll(hasActiveRun);
     } catch {
       dot.className = 'hl-dot err';
       statusText.textContent = 'Connection Error';
       list.innerHTML = '<div class="hl-muted" style="color:#991B1B;">Could not load recent renders. Click Refresh to try again.</div>';
+    } finally {
+      isLoadingRuns = false;
     }
   }
 
@@ -1013,19 +1061,16 @@ if (!canAccessHighlights) {
         innings: ($('innings') as HTMLSelectElement).value,
       };
 
-      const res = await fetch('/api/highlights-jobs', {
+      const res = await fetch(API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (res.status === 401) {
-        window.location.href = '/admin/login';
-        return;
-      }
-      const job = await res.json();
+      if (handleAuthStatus(res.status)) return;
+      const job = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(job.error || 'Failed to start render');
       showDispatchResult(job);
-      setTimeout(loadRecentRenders, 3500);
+      setTimeout(() => loadRecentRenders(true), 3500);
     } catch (err) {
       showDispatchResult({
         status: 'failed',
@@ -1038,6 +1083,6 @@ if (!canAccessHighlights) {
     }
   });
 
-  $('refresh-cloud')?.addEventListener('click', loadRecentRenders);
-  loadRecentRenders();
+  $('refresh-cloud')?.addEventListener('click', () => loadRecentRenders(true));
+  loadRecentRenders(false);
 </script>

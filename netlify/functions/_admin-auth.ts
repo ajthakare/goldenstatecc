@@ -126,6 +126,10 @@ export async function getHighlightsAccess(
     ((dbRole === 'admin' || dbRole === 'super_admin') &&
       (player.clubRoles || []).includes('social_media'));
 
+  if (!allowed) {
+    return { allowed: false, requesterName: '' };
+  }
+
   const fullName = [player.firstName, player.lastName]
     .map((s) => (s || '').trim())
     .filter(Boolean)
@@ -133,7 +137,7 @@ export async function getHighlightsAccess(
   const rawName = fullName || session.username || session.email || 'GSCC Admin';
   const requesterName = rawName.replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
 
-  return { allowed, requesterName };
+  return { allowed: true, requesterName };
 }
 
 /**

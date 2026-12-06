@@ -56,6 +56,10 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
       if (needFinanceCheck) showFinanceNav = !!authData?.user?.canAccessFinance;
       if (needHighlightsCheck) showHighlightsNav = !!authData?.user?.canAccessHighlights;
       resolvedViaFunction = true;
+    } else if (authRes.status === 401 || authRes.status === 403) {
+      if (needFinanceCheck) showFinanceNav = false;
+      if (needHighlightsCheck) showHighlightsNav = false;
+      resolvedViaFunction = true;
     }
   } catch {
     resolvedViaFunction = false;
