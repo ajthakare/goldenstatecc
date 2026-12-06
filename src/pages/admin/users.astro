@@ -475,7 +475,15 @@ if (!isSuperAdmin) {
         const safeEmail = escHtml(user.username);
         const safeFullName = escHtml(fullName);
         const rolesHtml = roles.length
-          ? roles.map((r) => `<span class="club-role-badge ${r === 'treasurer' ? 'is-treasurer' : ''}" title="${r === 'treasurer' ? 'Grants /admin/finance access' : ''}">${escHtml(clubRoleLabels[r] || r)}</span>`).join('')
+          ? roles.map((r) => {
+              const roleTitle =
+                r === 'treasurer'
+                  ? 'Grants /admin/finance access'
+                  : r === 'social_media'
+                    ? 'Grants /admin/highlights access'
+                    : '';
+              return `<span class="club-role-badge ${r === 'treasurer' ? 'is-treasurer' : ''}" title="${roleTitle}">${escHtml(clubRoleLabels[r] || r)}</span>`;
+            }).join('')
           : '<span class="club-role-none">None</span>';
 
         row.innerHTML = `

@@ -102,6 +102,51 @@ export async function canAccessFinance(session: SessionPayload | null): Promise<
 }
 
 /**
+ * Resolves Highlights Studio authorization AND the verified display name of
+ * the requesting user (from players-all) in a single lookup.
+ */
+export async function getHighlightsAccess(
+  session: SessionPayload | null
+): Promise<{ allowed: boolean; requesterName: string }> {
+  if (!session?.userId) return { allowed: false, requesterName: '' };
+  if (session.role !== 'admin' && session.role !== 'super_admin') {
+    return { allowed: false, requesterName: '' };
+  }
+
+  const player = (await loadPlayers({ strong: true })).find((p) => p.id === session.userId);
+  if (!player) return { allowed: false, requesterName: '' };
+  if (player.accountDeletedAt) return { allowed: false, requesterName: '' };
+  if (player.registrationStatus && player.registrationStatus !== 'approved') {
+    return { allowed: false, requesterName: '' };
+  }
+
+  const dbRole = (player.role_auth || 'member') as AuthRole;
+  const allowed =
+    (dbRole === 'super_admin' && session.role === 'super_admin') ||
+    ((dbRole === 'admin' || dbRole === 'super_admin') &&
+      (player.clubRoles || []).includes('social_media'));
+
+  const fullName = [player.firstName, player.lastName]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  const rawName = fullName || session.username || session.email || 'GSCC Admin';
+  const requesterName = rawName.replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
+
+  return { allowed, requesterName };
+}
+
+/**
+ * True if the session holder can access /admin/highlights and highlights APIs:
+ * either an active super_admin, OR an active admin who currently holds the
+ * 'social_media' (Social Media Manager) club role in players-all.
+ */
+export async function canAccessHighlights(session: SessionPayload | null): Promise<boolean> {
+  const { allowed } = await getHighlightsAccess(session);
+  return allowed;
+}
+
+/**
  * True if the session holder may still use the members' area: any signed-in
  * role whose account, looked up now in players-all, passes the same rule as
  * login (exists, has a login, not pending, rejected or suspended). Without

@@ -84,6 +84,10 @@ export const handler: Handler = async (
     const canAccessFinance =
       effectiveRoleAuth === 'super_admin' ||
       (effectiveRoleAuth === 'admin' && isTreasurer);
+    const isSocialMediaManager = clubRoles.includes('social_media');
+    const canAccessHighlights =
+      effectiveRoleAuth === 'super_admin' ||
+      (effectiveRoleAuth === 'admin' && isSocialMediaManager);
 
     const userData = {
       id: player.id,
@@ -97,6 +101,8 @@ export const handler: Handler = async (
       clubRoles,
       isTreasurer,
       canAccessFinance,
+      isSocialMediaManager,
+      canAccessHighlights,
       emergencyContactName: player.emergencyContactName,
       emergencyContactNumber: player.emergencyContactNumber,
       jobCompany: player.jobCompany,

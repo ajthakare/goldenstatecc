@@ -1,0 +1,1043 @@
+---
+export const prerender = false;
+
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { sessionFromHeaders } from '../../middleware/auth';
+import {
+  canAccessFinance as checkFinanceAccess,
+  canAccessHighlights as checkHighlightsAccess,
+} from '../../../netlify/functions/_admin-auth';
+
+const cookieHeader = Astro.request.headers.get('cookie');
+let authenticated = false;
+let username = '';
+let userRole: 'super_admin' | 'admin' = 'admin';
+let canAccessHighlights = false;
+let canAccessFinance: boolean | undefined = undefined;
+
+if (cookieHeader) {
+  let resolvedViaFunction = false;
+  try {
+    const response = await fetch(`${Astro.url.origin}/.netlify/functions/auth-check`, {
+      headers: { cookie: cookieHeader },
+    });
+    if (response.ok) {
+      const data = await response.json();
+      authenticated = !!data.authenticated;
+      username = data.user?.firstName || data.user?.username || '';
+      userRole = data.user?.role_auth === 'super_admin' ? 'super_admin' : 'admin';
+      canAccessHighlights = !!data.user?.canAccessHighlights;
+      canAccessFinance = !!data.user?.canAccessFinance;
+      resolvedViaFunction = true;
+    }
+  } catch {
+    resolvedViaFunction = false;
+  }
+
+  // Fallback for local `astro dev` where `/.netlify/functions/*` isn't mounted
+  if (!resolvedViaFunction) {
+    try {
+      const session = sessionFromHeaders({ cookie: cookieHeader });
+      if (session) {
+        authenticated = true;
+        username = session.username || session.email || '';
+        userRole = session.role === 'super_admin' ? 'super_admin' : 'admin';
+        canAccessHighlights = await checkHighlightsAccess(session);
+        canAccessFinance = await checkFinanceAccess(session);
+      }
+    } catch {
+      authenticated = false;
+    }
+  }
+}
+
+if (!authenticated) {
+  return Astro.redirect('/admin/login');
+}
+
+// Strict Highlights Studio gate: Super Admin or Admin holding the Social Media Manager club role only.
+if (!canAccessHighlights) {
+  return Astro.redirect('/admin/availability');
+}
+---
+
+<AdminLayout
+  title="Highlights Studio - GSCC Admin"
+  username={username}
+  userRole={userRole}
+  canAccessFinance={canAccessFinance}
+  canAccessHighlights={true}
+  activePage="highlights"
+>
+  <div class="hl-page">
+    <div class="hl-header">
+      <div>
+        <h1 class="page-title">Highlights Studio</h1>
+        <p class="page-description">
+          Generate 9:16 GSCC Instagram Reels, cover cards, and captions from YouTube streams + NCCA scorecards. Restricted to Super Admins &amp; Social Media Managers.
+        </p>
+      </div>
+      <div class="hl-status-pill" id="api-status">
+        <span class="hl-dot" id="api-dot"></span>
+        <span id="api-status-text">Checking status…</span>
+      </div>
+    </div>
+
+    <div class="hl-offline-banner" id="offline-banner">
+      <strong>Cloud render token not configured.</strong> Add <code>GITHUB_HIGHLIGHTS_TOKEN</code> to Netlify environment variables (or local <code>.env</code>) with <em>Actions: Read &amp; Write</em> on <code>kchetan/cricket-highlights</code>.
+    </div>
+
+    <div class="hl-grid">
+      <!-- Left: Create Highlights Reel Form -->
+      <section class="hl-card">
+        <div class="hl-kicker">1. Match &amp; Stream Details</div>
+        <form id="reel-form">
+          <div class="hl-field">
+            <label for="youtube_url">YouTube Match Link *</label>
+            <input type="url" id="youtube_url" required placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." />
+            <div class="hl-hint">Supports <code>?t=1234</code> start offsets to skip pre-match warmups.</div>
+          </div>
+
+          <div class="hl-field">
+            <label for="ncca_url">NCCA / CricClubs Scorecard Link (Optional)</label>
+            <input type="url" id="ncca_url" placeholder="https://nccacricket.org/match/... or https://cricclubs.com/..." />
+            <div class="hl-hint">If omitted or Cloudflare-protected, automatically falls back to score-ticker OCR.</div>
+          </div>
+
+          <div class="hl-row-2">
+            <div class="hl-field">
+              <label for="mode">Highlight Scope</label>
+              <select id="mode">
+                <option value="gscc-only" selected>GSCC Team Only (Default)</option>
+                <option value="both">Both Teams</option>
+                <option value="neutral">Neutral (Non-GSCC Match)</option>
+              </select>
+            </div>
+            <div class="hl-field">
+              <label for="music">Background Music</label>
+              <select id="music">
+                <option value="default_hype_beat.wav" selected>default_hype_beat.wav (Default)</option>
+                <option value="none">None (Ground Audio Only)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="hl-row-2">
+            <div class="hl-field">
+              <label for="player">Player Spotlight (Optional)</label>
+              <input type="text" id="player" placeholder="Leave blank for full team reel" />
+            </div>
+            <div class="hl-field">
+              <label for="innings">Innings Filter</label>
+              <select id="innings">
+                <option value="" selected>Both Innings</option>
+                <option value="1">1st Innings Only</option>
+                <option value="2">2nd Innings Only</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="hl-field hl-check-wrap">
+            <label class="hl-check-row">
+              <input type="checkbox" id="no_ground_audio" />
+              Remove ground audio (music only)
+            </label>
+          </div>
+
+          <button type="submit" class="hl-btn-primary" id="submit-btn">Generate 9:16 Highlights Reel</button>
+        </form>
+
+        <div class="hl-job-box" id="job-box">
+          <div class="hl-job-top">
+            <strong id="job-stage">Queued…</strong>
+            <span id="job-id-lbl" class="hl-job-id"></span>
+          </div>
+          <div id="job-extra" class="hl-job-extra"></div>
+        </div>
+      </section>
+
+      <!-- Right: Recent Reel Renders -->
+      <section class="hl-card" id="cloud-runs-card">
+        <div class="hl-section-head">
+          <div>
+            <div class="hl-kicker" style="margin-bottom:4px;">2. Recent Reel Renders</div>
+            <div class="hl-sub-note">Downloads stay available for <strong>3 days</strong>. After downloading your reel, click <strong>Delete Artifact</strong> to free storage immediately.</div>
+          </div>
+          <button type="button" class="hl-btn-secondary hl-btn-sm" id="refresh-cloud">Refresh</button>
+        </div>
+        <div class="hl-cloud-runs" id="cloud-runs-list">
+          <div class="hl-muted">Loading recent renders…</div>
+        </div>
+      </section>
+    </div>
+  </div>
+</AdminLayout>
+
+<style is:global>
+  .hl-page {
+    --hl-primary: #8C1D18;
+    --hl-primary-dark: #6E1613;
+    --hl-gold: #D4AF37;
+    --hl-border: #E2E8F0;
+    --hl-muted: #64748B;
+    --hl-text: #111827;
+    max-width: 1220px;
+    margin: 0 auto;
+  }
+
+  .hl-page .hl-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 22px;
+  }
+
+  .hl-page .hl-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background: #1A1614;
+    color: #fff;
+    border: 1px solid rgba(212, 175, 55, 0.35);
+    white-space: nowrap;
+  }
+
+  .hl-page .hl-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #94A3B8;
+  }
+  .hl-page .hl-dot.ok { background: #22C55E; box-shadow: 0 0 8px #22C55E; }
+  .hl-page .hl-dot.err { background: #EF4444; }
+
+  .hl-page .hl-offline-banner {
+    display: none;
+    background: #FEF2F2;
+    border: 1px solid #FECACA;
+    color: #991B1B;
+    padding: 14px 18px;
+    border-radius: 12px;
+    font-size: 13px;
+    margin-bottom: 20px;
+    line-height: 1.5;
+  }
+  .hl-page .hl-offline-banner code {
+    background: rgba(153, 27, 27, 0.1);
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-weight: 600;
+  }
+
+  .hl-page .hl-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    gap: 22px;
+    align-items: start;
+  }
+  @media (max-width: 960px) {
+    .hl-page .hl-grid { grid-template-columns: 1fr; }
+  }
+
+  .hl-page .hl-card {
+    background: #FFFFFF;
+    border: 1px solid var(--hl-border);
+    border-radius: 14px;
+    padding: 22px 24px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    margin-bottom: 20px;
+  }
+
+  .hl-page .hl-kicker {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--hl-primary);
+    margin-bottom: 14px;
+  }
+
+  .hl-page .hl-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .hl-page .hl-sub-note {
+    font-size: 12.5px;
+    color: var(--hl-muted);
+    line-height: 1.45;
+  }
+
+  .hl-page .hl-muted {
+    font-size: 13px;
+    color: var(--hl-muted);
+  }
+
+  .hl-page .hl-field { margin-bottom: 14px; }
+  .hl-page .hl-field label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 5px;
+    color: var(--hl-text);
+  }
+  .hl-page .hl-hint {
+    font-size: 12px;
+    color: var(--hl-muted);
+    margin-top: 4px;
+  }
+
+  .hl-page input[type="text"],
+  .hl-page input[type="url"],
+  .hl-page select {
+    width: 100%;
+    padding: 9px 12px;
+    border: 1.5px solid var(--hl-border);
+    border-radius: 9px;
+    font-family: inherit;
+    font-size: 13.5px;
+    color: var(--hl-text);
+    background: #fff;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .hl-page input[type="text"]:focus,
+  .hl-page input[type="url"]:focus,
+  .hl-page select:focus {
+    border-color: var(--hl-primary);
+  }
+
+  .hl-page .hl-row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 580px) {
+    .hl-page .hl-row-2 { grid-template-columns: 1fr; }
+  }
+
+  .hl-page .hl-check-wrap {
+    margin-top: 4px;
+    margin-bottom: 18px;
+  }
+
+  .hl-page .hl-check-row {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500 !important;
+    margin-bottom: 0 !important;
+    cursor: pointer;
+  }
+
+  .hl-page .hl-btn-primary {
+    width: 100%;
+    padding: 12px 18px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(100deg, var(--hl-primary) 0%, #A9231D 100%);
+    color: #fff;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(140, 29, 24, 0.22);
+    transition: transform 0.1s, opacity 0.15s;
+  }
+  .hl-page .hl-btn-primary:hover { opacity: 0.94; }
+  .hl-page .hl-btn-primary:active { transform: scale(0.99); }
+  .hl-page .hl-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  .hl-page .hl-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 13px;
+    border-radius: 8px;
+    border: 1.5px solid var(--hl-border);
+    background: #fff;
+    color: var(--hl-text);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s;
+  }
+  .hl-page .hl-btn-secondary:hover { border-color: var(--hl-primary); color: var(--hl-primary); }
+  .hl-page .hl-btn-sm { padding: 6px 11px; font-size: 12px; }
+
+  .hl-page .hl-del-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid #FECACA;
+    background: #FEF2F2;
+    color: #991B1B;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .hl-page .hl-del-btn:hover { background: #FEE2E2; border-color: #F87171; }
+  .hl-page .hl-del-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  .hl-page .hl-job-box {
+    display: none;
+    background: #F0FDF4;
+    border: 1px solid #BBF7D0;
+    border-radius: 10px;
+    padding: 13px 15px;
+    margin-top: 16px;
+    font-size: 13px;
+  }
+  .hl-page .hl-job-box.failed { background: #FEF2F2; border-color: #FECACA; }
+  .hl-page .hl-job-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .hl-page .hl-job-id { font-size: 11.5px; color: var(--hl-muted); }
+  .hl-page .hl-job-extra { margin-top: 6px; font-size: 12.5px; }
+
+  .hl-page .hl-cloud-runs {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .hl-page .hl-run-card {
+    border: 1px solid var(--hl-border);
+    border-radius: 11px;
+    background: #F8FAFC;
+    padding: 12px 14px;
+    font-size: 13px;
+  }
+
+  .hl-page .hl-run-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .hl-page .hl-run-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .hl-page .hl-run-when {
+    color: var(--hl-muted);
+    font-size: 12px;
+  }
+
+  .hl-page .hl-run-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .hl-page .hl-run-badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: #E2E8F0;
+    color: #334155;
+  }
+  .hl-page .hl-run-badge.success { background: #DCFCE7; color: #166534; }
+  .hl-page .hl-run-badge.in_progress,
+  .hl-page .hl-run-badge.queued { background: #FEF3C7; color: #92400E; }
+  .hl-page .hl-run-badge.failure,
+  .hl-page .hl-run-badge.cancelled { background: #FEE2E2; color: #991B1B; }
+
+  .hl-page .hl-artifacts-strip {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed #CBD5E1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .hl-page .hl-artifact-chip {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px 5px 11px;
+    border-radius: 8px;
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    font-size: 12px;
+    color: #1E293B;
+  }
+
+  .hl-page .hl-artifact-size {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--hl-muted);
+  }
+
+  .hl-page .hl-artifact-clean {
+    font-size: 12px;
+    color: var(--hl-muted);
+    font-style: italic;
+  }
+
+  .hl-page .hl-dl-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid #BBF7D0;
+    background: #DCFCE7;
+    color: #166534;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .hl-page .hl-dl-btn:hover { background: #BBF7D0; border-color: #4ADE80; }
+
+  .hl-page .hl-prog-wrap {
+    margin-top: 10px;
+  }
+  .hl-page .hl-prog-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #334155;
+    margin-bottom: 5px;
+  }
+  .hl-page .hl-prog-bar {
+    height: 7px;
+    border-radius: 999px;
+    background: #E2E8F0;
+    overflow: hidden;
+  }
+  .hl-page .hl-prog-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--hl-primary), var(--hl-gold));
+    transition: width 0.35s ease;
+  }
+  .hl-page .hl-prog-fill.done { background: #16A34A; }
+  .hl-page .hl-prog-fill.failed { background: #DC2626; }
+
+  .hl-page .hl-steps-list {
+    margin-top: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+  }
+  .hl-page .hl-step-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #F1F5F9;
+    color: #64748B;
+    border: 1px solid #E2E8F0;
+  }
+  .hl-page .hl-step-pill.done { background: #F0FDF4; color: #166534; border-color: #BBF7D0; }
+  .hl-page .hl-step-pill.active { background: #FEF3C7; color: #92400E; border-color: #FDE68A; }
+  .hl-page .hl-step-pill.failed { background: #FEF2F2; color: #991B1B; border-color: #FECACA; }
+
+  .hl-page .hl-log-box {
+    margin-top: 10px;
+    background: #0F172A;
+    color: #E2E8F0;
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.48;
+    max-height: 240px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .hl-page .hl-log-note {
+    color: #94A3B8;
+    font-style: italic;
+  }
+</style>
+
+<script>
+  const $ = (id: string) => document.getElementById(id);
+
+  let activeDispatchedJobId = '';
+  let activeDispatchedBy = '';
+  let pollTimer: number | null = null;
+  const openLogJobIds = new Set<string>();
+  const logCache = new Map<string, string>();
+
+  function escHtml(str: unknown): string {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatElapsed(startIso: string | null, endIso?: string | null): string {
+    if (!startIso) return '';
+    const startMs = Date.parse(startIso);
+    const endMs = endIso ? Date.parse(endIso) : Date.now();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return '';
+    const totalSec = Math.floor((endMs - startMs) / 1000);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+  }
+
+  function renderStepsHtml(run: any): string {
+    const steps: any[] = Array.isArray(run.steps) ? run.steps : [];
+    const pct = typeof run.progress_pct === 'number' ? run.progress_pct : 0;
+    const isCompleted = run.status === 'completed';
+    const isFailed = isCompleted && run.conclusion && run.conclusion !== 'success';
+    const fillClass = isFailed ? ' failed' : isCompleted ? ' done' : '';
+    const stepSummary = run.current_step
+      ? escHtml(run.current_step)
+      : isCompleted
+        ? escHtml(run.conclusion || 'Completed')
+        : 'Queued…';
+    const counter =
+      run.total_steps > 0
+        ? `Step ${Math.min(run.completed_steps + (isCompleted ? 0 : 1), run.total_steps)}/${run.total_steps}`
+        : `${pct}%`;
+    const elapsed = formatElapsed(run.created_at, isCompleted ? run.updated_at : null);
+
+    const pills = steps
+      .map((s) => {
+        let cls = '';
+        let icon = '○';
+        if (s.conclusion === 'failure') {
+          cls = ' failed';
+          icon = '✕';
+        } else if (s.status === 'completed') {
+          cls = ' done';
+          icon = '✓';
+        } else if (s.status === 'in_progress') {
+          cls = ' active';
+          icon = '⏳';
+        }
+        const dur = s.status === 'in_progress' ? formatElapsed(s.started_at) : '';
+        return `<span class="hl-step-pill${cls}">${icon} ${escHtml(s.name)}${dur ? ` (${escHtml(dur)})` : ''}</span>`;
+      })
+      .join('');
+
+    return `<div class="hl-prog-wrap">
+      <div class="hl-prog-head">
+        <span><strong>${stepSummary}</strong>${elapsed ? ` · ${escHtml(elapsed)}` : ''}</span>
+        <span>${escHtml(counter)} (${pct}%)</span>
+      </div>
+      <div class="hl-prog-bar"><div class="hl-prog-fill${fillClass}" style="width:${Math.max(4, Math.min(100, pct))}%"></div></div>
+      ${pills ? `<div class="hl-steps-list">${pills}</div>` : ''}
+    </div>`;
+  }
+
+  async function toggleJobLogs(jobId: string, containerEl: HTMLElement, btnEl: HTMLButtonElement) {
+    if (!jobId) return;
+    if (openLogJobIds.has(jobId)) {
+      openLogJobIds.delete(jobId);
+      containerEl.style.display = 'none';
+      btnEl.textContent = 'View Logs';
+      return;
+    }
+
+    openLogJobIds.add(jobId);
+    containerEl.style.display = 'block';
+    btnEl.textContent = 'Hide Logs';
+    containerEl.innerHTML = '<span class="hl-log-note">Loading console logs…</span>';
+
+    try {
+      const res = await fetch(`/api/highlights-jobs?jobId=${encodeURIComponent(jobId)}&logs=1`);
+      if (res.status === 401) {
+        window.location.href = '/admin/login';
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Could not load logs (${res.status})`);
+      }
+      if (data.pending || !Array.isArray(data.lines) || !data.lines.length) {
+        const msg = data.message || 'Logs are not ready yet — live step progress is shown above.';
+        const html = `<span class="hl-log-note">${escHtml(msg)}</span>`;
+        logCache.set(jobId, html);
+        containerEl.innerHTML = html;
+      } else {
+        const html = escHtml(data.lines.join('\n'));
+        logCache.set(jobId, html);
+        containerEl.innerHTML = html;
+        containerEl.scrollTop = containerEl.scrollHeight;
+      }
+    } catch (err) {
+      containerEl.innerHTML = `<span style="color:#FCA5A5;">${escHtml(err instanceof Error ? err.message : String(err))}</span>`;
+    }
+  }
+
+  function updateDispatchedJobBoxFromRuns(runs: any[]) {
+    if (!activeDispatchedJobId) return;
+    const box = $('job-box');
+    const stage = $('job-stage');
+    const extra = $('job-extra');
+    if (!box || !stage || !extra) return;
+
+    const matched = runs.find((r) => String(r.display_title || '').includes(`#${activeDispatchedJobId}`));
+    if (!matched) return;
+
+    const isDone = matched.status === 'completed';
+    const isFailed = isDone && matched.conclusion && matched.conclusion !== 'success';
+    box.style.display = 'block';
+    box.className = 'hl-job-box' + (isFailed ? ' failed' : '');
+
+    if (isDone && !isFailed) {
+      stage.textContent = `Render complete (started by ${activeDispatchedBy || 'you'})`;
+    } else if (isFailed) {
+      stage.textContent = `Render failed (started by ${activeDispatchedBy || 'you'})`;
+    } else {
+      stage.textContent = `Render running — started by ${activeDispatchedBy || 'you'}`;
+    }
+
+    const arts: any[] = Array.isArray(matched.artifacts) ? matched.artifacts : [];
+    const dlButtons = arts
+      .map(
+        (a) =>
+          `<a class="hl-dl-btn" href="/api/highlights-jobs?artifactId=${encodeURIComponent(a.id)}&download=1">⬇ Download ${escHtml(a.name)} (${escHtml(a.size_mb)} MB)</a>`
+      )
+      .join(' ');
+    const logBtn = matched.job_id
+      ? `<button type="button" class="hl-btn-secondary hl-btn-sm" id="job-box-log-btn" data-job-id="${escHtml(matched.job_id)}">${openLogJobIds.has(String(matched.job_id)) ? 'Hide Logs' : 'View Logs'}</button>`
+      : '';
+
+    extra.innerHTML = `
+      ${renderStepsHtml(matched)}
+      ${dlButtons || logBtn ? `<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">${dlButtons}${logBtn}</div>` : ''}
+      ${matched.job_id ? `<div class="hl-log-box" id="job-box-log-panel" style="display:${openLogJobIds.has(String(matched.job_id)) ? 'block' : 'none'};">${logCache.get(String(matched.job_id)) || ''}</div>` : ''}
+    `;
+
+    const jbLogBtn = $('job-box-log-btn') as HTMLButtonElement | null;
+    const jbLogPanel = $('job-box-log-panel');
+    if (jbLogBtn && jbLogPanel) {
+      jbLogBtn.addEventListener('click', () => {
+        toggleJobLogs(jbLogBtn.dataset.jobId || '', jbLogPanel, jbLogBtn);
+      });
+    }
+  }
+
+  function scheduleAutoPoll(hasActiveRun: boolean) {
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (hasActiveRun || activeDispatchedJobId) {
+      pollTimer = window.setTimeout(() => {
+        loadRecentRenders();
+      }, 8000);
+    }
+  }
+
+  async function deleteArtifact(
+    artifactId: string,
+    artifactName: string,
+    artifactSize: string,
+    btnEl: HTMLButtonElement
+  ) {
+    const ok = window.confirm(
+      `Delete artifact "${artifactName}" (${artifactSize} MB) from GitHub Actions?\n\nMake sure you have downloaded the reel first — this cannot be undone.`
+    );
+    if (!ok) return;
+
+    const prevText = btnEl.textContent || 'Delete Artifact';
+    btnEl.disabled = true;
+    btnEl.textContent = 'Deleting…';
+
+    try {
+      const res = await fetch(`/api/highlights-jobs?artifactId=${encodeURIComponent(artifactId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        window.location.href = '/admin/login';
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to delete artifact (${res.status})`);
+      }
+      await loadRecentRenders();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err));
+      btnEl.disabled = false;
+      btnEl.textContent = prevText;
+    }
+  }
+
+  async function loadRecentRenders() {
+    const list = $('cloud-runs-list');
+    const dot = $('api-dot');
+    const statusText = $('api-status-text');
+    const offlineBanner = $('offline-banner');
+    const submitBtn = $('submit-btn') as HTMLButtonElement | null;
+    if (!list || !dot || !statusText || !offlineBanner) return;
+
+    try {
+      const res = await fetch('/api/highlights-jobs');
+      if (res.status === 401) {
+        window.location.href = '/admin/login';
+        return;
+      }
+      if (res.status === 403) {
+        window.location.href = '/admin/availability';
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const configured = Boolean(data.configured);
+
+      if (!configured) {
+        dot.className = 'hl-dot err';
+        statusText.textContent = 'Not Configured';
+        offlineBanner.style.display = 'block';
+        if (submitBtn) submitBtn.disabled = true;
+        list.innerHTML =
+          '<div class="hl-muted">Configure <code>GITHUB_HIGHLIGHTS_TOKEN</code> to enable cloud renders.</div>';
+        return;
+      }
+
+      dot.className = 'hl-dot ok';
+      statusText.textContent = '24/7 Cloud Ready';
+      offlineBanner.style.display = 'none';
+      if (submitBtn && submitBtn.textContent === 'Generate 9:16 Highlights Reel') {
+        submitBtn.disabled = false;
+      }
+
+      if (data.error) {
+        list.innerHTML = `<div style="font-size:13px;color:#991B1B;background:#FEF2F2;border:1px solid #FECACA;padding:10px 12px;border-radius:8px;">${escHtml(data.error)}</div>`;
+        return;
+      }
+
+      const runs = Array.isArray(data.runs) ? data.runs : [];
+      if (!runs.length) {
+        list.innerHTML = `<div class="hl-muted">No reel renders yet. Submit a match on the left to start your first render.</div>`;
+        scheduleAutoPoll(false);
+        return;
+      }
+
+      const hasActiveRun = runs.some((r: any) => r.status !== 'completed');
+      if (activeDispatchedJobId) {
+        const matched = runs.find((r: any) => String(r.display_title || '').includes(`#${activeDispatchedJobId}`));
+        updateDispatchedJobBoxFromRuns(runs);
+        if (matched && matched.status === 'completed') {
+          activeDispatchedJobId = '';
+        }
+      }
+
+      list.innerHTML = runs
+        .map((r: any) => {
+          const state = r.status === 'completed' ? r.conclusion || 'completed' : r.status;
+          const safeStateClass = String(state || '').replace(/[^a-z0-9_-]/gi, '');
+          const when = r.created_at ? new Date(r.created_at).toLocaleString() : '';
+          const artifacts = Array.isArray(r.artifacts) ? r.artifacts : [];
+          const jobIdStr = r.job_id ? String(r.job_id) : '';
+          const logsOpen = jobIdStr && openLogJobIds.has(jobIdStr);
+
+          const showProgress =
+            r.status !== 'completed' || (r.conclusion && r.conclusion !== 'success' && Array.isArray(r.steps) && r.steps.length > 0);
+          const progressHtml = showProgress ? renderStepsHtml(r) : '';
+
+          let artifactsHtml = '';
+          if (r.status === 'completed') {
+            if (artifacts.length > 0) {
+              const chips = artifacts
+                .map(
+                  (a: any) => `<span class="hl-artifact-chip">
+                    <span>📦 <strong>${escHtml(a.name)}</strong></span>
+                    <span class="hl-artifact-size">${escHtml(a.size_mb)} MB</span>
+                    <a
+                      class="hl-dl-btn"
+                      href="/api/highlights-jobs?artifactId=${encodeURIComponent(a.id)}&download=1"
+                    >⬇ Download (.zip)</a>
+                    <button
+                      type="button"
+                      class="hl-del-btn"
+                      data-artifact-id="${escHtml(a.id)}"
+                      data-artifact-name="${escHtml(a.name)}"
+                      data-artifact-size="${escHtml(a.size_mb)}"
+                    >Delete Artifact</button>
+                  </span>`
+                )
+                .join('');
+              artifactsHtml = `<div class="hl-artifacts-strip">${chips}</div>`;
+            } else {
+              artifactsHtml = `<div class="hl-artifacts-strip"><span class="hl-artifact-clean">No active artifacts (deleted or expired)</span></div>`;
+            }
+          }
+
+          const logBtnHtml = jobIdStr
+            ? `<button type="button" class="hl-btn-secondary hl-btn-sm hl-log-btn" data-job-id="${escHtml(jobIdStr)}">${logsOpen ? 'Hide Logs' : 'View Logs'}</button>`
+            : '';
+          const logBoxHtml = jobIdStr
+            ? `<div class="hl-log-box" data-log-panel="${escHtml(jobIdStr)}" style="display:${logsOpen ? 'block' : 'none'};">${logCache.get(jobIdStr) || ''}</div>`
+            : '';
+
+          return `<div class="hl-run-card">
+            <div class="hl-run-top">
+              <div class="hl-run-meta">
+                <strong>${escHtml(r.display_title)}</strong>
+                <span class="hl-run-when">${escHtml(when)}</span>
+              </div>
+              <div class="hl-run-actions">
+                <span class="hl-run-badge ${safeStateClass}">${escHtml(String(state || '').replace('_', ' '))}</span>
+                ${logBtnHtml}
+              </div>
+            </div>
+            ${progressHtml}
+            ${artifactsHtml}
+            ${logBoxHtml}
+          </div>`;
+        })
+        .join('');
+
+      list.querySelectorAll<HTMLButtonElement>('.hl-del-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          deleteArtifact(
+            btn.dataset.artifactId || '',
+            btn.dataset.artifactName || 'artifact',
+            btn.dataset.artifactSize || '0',
+            btn
+          );
+        });
+      });
+
+      list.querySelectorAll<HTMLButtonElement>('.hl-log-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const jid = btn.dataset.jobId || '';
+          const panel = list.querySelector<HTMLElement>(`[data-log-panel="${CSS.escape(jid)}"]`);
+          if (panel) {
+            toggleJobLogs(jid, panel, btn);
+          }
+        });
+      });
+
+      scheduleAutoPoll(hasActiveRun);
+    } catch {
+      dot.className = 'hl-dot err';
+      statusText.textContent = 'Connection Error';
+      list.innerHTML = '<div class="hl-muted" style="color:#991B1B;">Could not load recent renders. Click Refresh to try again.</div>';
+    }
+  }
+
+  function showDispatchResult(job: any) {
+    const box = $('job-box');
+    const stage = $('job-stage');
+    const idLbl = $('job-id-lbl');
+    const extra = $('job-extra');
+    if (!box || !stage || !idLbl || !extra) return;
+
+    box.style.display = 'block';
+    box.className = 'hl-job-box' + (job.status === 'failed' ? ' failed' : '');
+    stage.textContent = job.stage || 'Render started';
+    idLbl.textContent = job.id ? `Job #${job.id}` : '';
+
+    if (job.error) {
+      activeDispatchedJobId = '';
+      extra.innerHTML = `<span style="color:#991B1B;font-weight:600;">${escHtml(job.error)}</span>`;
+    } else {
+      activeDispatchedJobId = String(job.id || '');
+      activeDispatchedBy = String(job.requested_by || '');
+      extra.innerHTML = `
+        <div class="hl-prog-wrap">
+          <div class="hl-prog-head">
+            <span><strong>Queued for cloud runner…</strong> (auto-updating live every 8s)</span>
+            <span>5%</span>
+          </div>
+          <div class="hl-prog-bar"><div class="hl-prog-fill" style="width:5%"></div></div>
+        </div>
+        <div style="margin-top:8px;font-size:12px;color:#475569;">
+          Live step progress, console logs, and direct download will appear right here and under <strong>Recent Reel Renders</strong> — no GitHub login required.
+        </div>
+      `;
+    }
+  }
+
+  $('reel-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = $('submit-btn') as HTMLButtonElement | null;
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = 'Starting Cloud Render…';
+
+    try {
+      const modeVal = ($('mode') as HTMLSelectElement).value;
+      const payload = {
+        youtube_url: ($('youtube_url') as HTMLInputElement).value.trim(),
+        ncca_url: ($('ncca_url') as HTMLInputElement).value.trim(),
+        mode: modeVal === 'neutral' ? 'both' : modeVal,
+        neutral: modeVal === 'neutral',
+        music: ($('music') as HTMLSelectElement).value,
+        no_ground_audio: ($('no_ground_audio') as HTMLInputElement).checked,
+        player: ($('player') as HTMLInputElement).value.trim(),
+        innings: ($('innings') as HTMLSelectElement).value,
+      };
+
+      const res = await fetch('/api/highlights-jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        window.location.href = '/admin/login';
+        return;
+      }
+      const job = await res.json();
+      if (!res.ok) throw new Error(job.error || 'Failed to start render');
+      showDispatchResult(job);
+      setTimeout(loadRecentRenders, 3500);
+    } catch (err) {
+      showDispatchResult({
+        status: 'failed',
+        stage: 'Could not start render',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Generate 9:16 Highlights Reel';
+    }
+  });
+
+  $('refresh-cloud')?.addEventListener('click', loadRecentRenders);
+  loadRecentRenders();
+</script>
