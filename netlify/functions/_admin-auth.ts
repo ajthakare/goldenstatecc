@@ -151,6 +151,39 @@ export async function canAccessHighlights(session: SessionPayload | null): Promi
 }
 
 /**
+ * Resolves both Finance and Highlights Studio nav access in a single players-all lookup.
+ * Returns { false, false } without touching Blobs for null or member sessions.
+ */
+export async function getAdminNavAccess(
+  session: SessionPayload | null
+): Promise<{ canAccessFinance: boolean; canAccessHighlights: boolean }> {
+  if (!session?.userId) return { canAccessFinance: false, canAccessHighlights: false };
+  if (session.role !== 'admin' && session.role !== 'super_admin') {
+    return { canAccessFinance: false, canAccessHighlights: false };
+  }
+
+  const player = (await loadPlayers({ strong: true })).find((p) => p.id === session.userId);
+  if (!player) return { canAccessFinance: false, canAccessHighlights: false };
+  if (player.accountDeletedAt) return { canAccessFinance: false, canAccessHighlights: false };
+  if (player.registrationStatus && player.registrationStatus !== 'approved') {
+    return { canAccessFinance: false, canAccessHighlights: false };
+  }
+
+  const dbRole = (player.role_auth || 'member') as AuthRole;
+  if (dbRole === 'super_admin' && session.role === 'super_admin') {
+    return { canAccessFinance: true, canAccessHighlights: true };
+  }
+  if (dbRole === 'admin' || dbRole === 'super_admin') {
+    const roles = player.clubRoles || [];
+    return {
+      canAccessFinance: roles.includes('treasurer'),
+      canAccessHighlights: roles.includes('social_media'),
+    };
+  }
+  return { canAccessFinance: false, canAccessHighlights: false };
+}
+
+/**
  * True if the session holder may still use the members' area: any signed-in
  * role whose account, looked up now in players-all, passes the same rule as
  * login (exists, has a login, not pending, rejected or suspended). Without

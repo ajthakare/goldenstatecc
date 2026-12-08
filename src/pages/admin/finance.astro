@@ -8,6 +8,7 @@ let authenticated = false;
 let username = '';
 let userRole: 'super_admin' | 'admin' = 'admin';
 let canAccessFinance = false;
+let canAccessHighlights = false;
 
 if (cookieHeader) {
   try {
@@ -19,6 +20,7 @@ if (cookieHeader) {
     username = data.user?.firstName || data.user?.username || '';
     userRole = data.user?.role_auth === 'super_admin' ? 'super_admin' : 'admin';
     canAccessFinance = !!data.user?.canAccessFinance;
+    canAccessHighlights = !!data.user?.canAccessHighlights;
   } catch {
     authenticated = false;
   }
@@ -39,6 +41,7 @@ if (!canAccessFinance) {
   username={username}
   userRole={userRole}
   canAccessFinance={true}
+  canAccessHighlights={canAccessHighlights}
   activePage="finance"
 >
   <div id="finance-app" class="fin-page">

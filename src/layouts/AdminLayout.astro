@@ -7,7 +7,7 @@ import logo from '../assets/GSCC.svg';
 import AdminPWATopBar from '../components/AdminPWATopBar.astro';
 import AdminPWABottomNav from '../components/AdminPWABottomNav.astro';
 import { validateAdminSession } from '../middleware/auth';
-import { canAccessFinance as checkFinanceAccess, canAccessHighlights as checkHighlightsAccess } from '../../netlify/functions/_admin-auth';
+import { getAdminNavAccess } from '../../netlify/functions/_admin-auth';
 import { mainSiteHref } from '../middleware/hosts';
 import { isWinterCheckInAdminRestricted } from '../config';
 
@@ -65,11 +65,12 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
     resolvedViaFunction = false;
   }
 
-  // Fallback for local `astro dev` where `/.netlify/functions/*` isn't mounted
+  // Fallback for local `astro dev` where `/.netlify/functions/*` isn't mounted (single lookup for both flags)
   if (!resolvedViaFunction && adminSession) {
     try {
-      if (needFinanceCheck) showFinanceNav = await checkFinanceAccess(adminSession);
-      if (needHighlightsCheck) showHighlightsNav = await checkHighlightsAccess(adminSession);
+      const navAccess = await getAdminNavAccess(adminSession);
+      if (needFinanceCheck) showFinanceNav = navAccess.canAccessFinance;
+      if (needHighlightsCheck) showHighlightsNav = navAccess.canAccessHighlights;
     } catch {
       if (needFinanceCheck) showFinanceNav = false;
       if (needHighlightsCheck) showHighlightsNav = false;

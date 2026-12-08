@@ -9,17 +9,28 @@ import { createSession } from '../../src/middleware/auth';
 
 let mockPlayers: any[] = [];
 let blobLookups = 0;
+let mockAuditLogs: any[] = [];
 
 vi.mock('@netlify/blobs', () => ({
-  getStore: () => ({
-    get: async () => {
-      blobLookups++;
-      return mockPlayers;
-    },
-  }),
+  getStore: (opts: { name: string }) => {
+    if (opts?.name === 'audit-logs') {
+      return {
+        get: async () => mockAuditLogs,
+        setJSON: async (_key: string, value: any[]) => {
+          mockAuditLogs = value;
+        },
+      };
+    }
+    return {
+      get: async () => {
+        blobLookups++;
+        return mockPlayers;
+      },
+    };
+  },
 }));
 
-const { getHighlightsAccess, canAccessHighlights, _resetAdminAuthCache } = await import(
+const { getHighlightsAccess, canAccessHighlights, getAdminNavAccess, _resetAdminAuthCache } = await import(
   '../../netlify/functions/_admin-auth'
 );
 
@@ -139,6 +150,28 @@ describe('getHighlightsAccess / canAccessHighlights role gate', () => {
       requesterName: '',
     });
   });
+
+  it('getAdminNavAccess resolves both finance and highlights flags in one Blobs lookup (0 for members)', async () => {
+    expect(await getAdminNavAccess({ userId: 'sa-1', email: 'sa@gscc.org', role: 'member' })).toEqual({
+      canAccessFinance: false,
+      canAccessHighlights: false,
+    });
+    expect(blobLookups).toBe(0);
+
+    expect(await getAdminNavAccess({ userId: 'adm-1', email: 'adm@gscc.org', role: 'admin' })).toEqual({
+      canAccessFinance: true,
+      canAccessHighlights: false,
+    });
+    expect(blobLookups).toBe(1);
+
+    _resetAdminAuthCache();
+    blobLookups = 0;
+    expect(await getAdminNavAccess({ userId: 'sm-1', email: 'sm@gscc.org', role: 'admin' })).toEqual({
+      canAccessFinance: false,
+      canAccessHighlights: true,
+    });
+    expect(blobLookups).toBe(1);
+  });
 });
 
 describe('highlights-jobs validation & sanitization helpers', () => {
@@ -249,6 +282,7 @@ describe('highlights-jobs handler security & behavior', () => {
     _resetAdminAuthCache();
     _resetRunsCache();
     blobLookups = 0;
+    mockAuditLogs = [];
     mockPlayers = [
       { id: 'sa-1', firstName: 'Chetan', lastName: 'K', role_auth: 'super_admin', registrationStatus: 'approved', clubRoles: [] },
       { id: 'sm-1', firstName: 'Ananya', lastName: 'R', role_auth: 'admin', registrationStatus: 'approved', clubRoles: ['social_media'] },
@@ -382,6 +416,139 @@ describe('highlights-jobs handler security & behavior', () => {
     expect(body.requested_by).toBe('Ananya R');
     expect(dispatchedPayload.inputs.requested_by).toBe('Ananya R');
     expect(dispatchedPayload.inputs.job_id).toBe(body.id);
+
+    // Verify audit log entry written for dispatch
+    expect(mockAuditLogs).toHaveLength(1);
+    expect(mockAuditLogs[0]).toMatchObject({
+      action: 'highlights_render_dispatch',
+      target: body.id,
+      details: expect.objectContaining({
+        job_id: body.id,
+        youtube_url: 'https://youtu.be/qcE7-oOF8ic?t=294',
+        requested_by: 'Ananya R',
+      }),
+    });
+  });
+
+  it('fails closed (503) if active-runs concurrency check fails, and counts recent in-flight dispatches toward cap', async () => {
+    // 1. Fail closed on GitHub 500
+    globalThis.fetch = vi.fn(async () => new Response('upstream error', { status: 500 })) as any;
+    const failClosedRes = await callHandler({
+      httpMethod: 'POST',
+      headers: {
+        authorization: bearerFor('admin', 'sm-1'),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ youtube_url: 'https://youtu.be/qcE7-oOF8ic' }),
+    });
+    expect(failClosedRes.statusCode).toBe(503);
+
+    // 2. Two rapid dispatches succeed while GitHub still lists 0 runs; 3rd is blocked with 429
+    globalThis.fetch = vi.fn(async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes('/runs?per_page=10')) {
+        return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+      }
+      if (u.includes('/dispatches')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    const req = {
+      httpMethod: 'POST',
+      headers: {
+        authorization: bearerFor('admin', 'sm-1'),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ youtube_url: 'https://youtu.be/qcE7-oOF8ic' }),
+    };
+    expect((await callHandler(req)).statusCode).toBe(201);
+    expect((await callHandler(req)).statusCode).toBe(201);
+    expect((await callHandler(req)).statusCode).toBe(429);
+  });
+
+  it('writes an audit log entry on artifact delete and invalidates cached completed-run artifacts', async () => {
+    let artifactFetchCount = 0;
+    const recentIso = new Date().toISOString();
+    const oldIso = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
+
+    globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/runs?per_page=8')) {
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              { id: 101, status: 'completed', conclusion: 'success', created_at: recentIso, updated_at: recentIso, display_title: 'Recent Run' },
+              { id: 102, status: 'completed', conclusion: 'success', created_at: oldIso, updated_at: oldIso, display_title: 'Old Expired Run' },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.endsWith('/runs/101/artifacts')) {
+        artifactFetchCount++;
+        return new Response(
+          JSON.stringify({ artifacts: [{ id: 9001, name: 'gscc-reel-abc', size_in_bytes: 10_485_760, expired: false }] }),
+          { status: 200 }
+        );
+      }
+      if (u.endsWith('/runs/102/artifacts')) {
+        artifactFetchCount++;
+        return new Response(JSON.stringify({ artifacts: [] }), { status: 200 });
+      }
+      if (u.endsWith('/jobs')) {
+        return new Response(JSON.stringify({ jobs: [{ id: 5001, steps: [] }] }), { status: 200 });
+      }
+      if (u.endsWith('/actions/artifacts/9001') && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({ id: 9001, name: 'gscc-reel-abc', expired: false, workflow_run: { id: 101 } }),
+          { status: 200 }
+        );
+      }
+      if (u.endsWith('/actions/runs/101')) {
+        return new Response(JSON.stringify({ id: 101, path: '.github/workflows/render-reel.yml' }), { status: 200 });
+      }
+      if (u.endsWith('/actions/artifacts/9001') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    // First GET fetches artifacts for recent run 101 only (skips >4-day-old run 102)
+    const firstGet = await callHandler({ httpMethod: 'GET' });
+    expect(firstGet.statusCode).toBe(200);
+    expect(artifactFetchCount).toBe(1);
+
+    // Second GET within 15s hits runs cache -> still 1 artifact fetch
+    const secondGet = await callHandler({ httpMethod: 'GET' });
+    expect(secondGet.statusCode).toBe(200);
+    expect(artifactFetchCount).toBe(1);
+
+    // Delete artifact 9001 -> writes audit log and invalidates artifact cache for run 101
+    const delRes = await callHandler({
+      httpMethod: 'DELETE',
+      headers: {
+        cookie: cookieFor('super_admin', 'sa-1'),
+        origin: 'https://admin.goldenstatecc.org',
+      },
+      queryStringParameters: { artifactId: '9001' },
+    });
+    expect(delRes.statusCode).toBe(200);
+    expect(mockAuditLogs).toHaveLength(1);
+    expect(mockAuditLogs[0]).toMatchObject({
+      action: 'highlights_artifact_delete',
+      target: '9001',
+      details: expect.objectContaining({
+        artifact_id: 9001,
+        artifact_name: 'gscc-reel-abc',
+        run_id: 101,
+      }),
+    });
+
+    // Next GET refetches artifacts for run 101 because delete cleared its cache
+    await callHandler({ httpMethod: 'GET' });
+    expect(artifactFetchCount).toBe(2);
   });
 
   it('blocks cross-workflow IDOR on logs, download, and delete, and blocks unallowlisted 302 redirects', async () => {

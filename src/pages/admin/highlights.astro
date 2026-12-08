@@ -3,10 +3,7 @@ export const prerender = false;
 
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import { sessionFromHeaders } from '../../middleware/auth';
-import {
-  canAccessFinance as checkFinanceAccess,
-  canAccessHighlights as checkHighlightsAccess,
-} from '../../../netlify/functions/_admin-auth';
+import { getAdminNavAccess } from '../../../netlify/functions/_admin-auth';
 
 const cookieHeader = Astro.request.headers.get('cookie');
 let authenticated = false;
@@ -45,8 +42,9 @@ if (cookieHeader) {
         authenticated = true;
         username = session.username || session.email || '';
         userRole = session.role === 'super_admin' ? 'super_admin' : 'admin';
-        canAccessHighlights = await checkHighlightsAccess(session);
-        canAccessFinance = await checkFinanceAccess(session);
+        const navAccess = await getAdminNavAccess(session);
+        canAccessHighlights = navAccess.canAccessHighlights;
+        canAccessFinance = navAccess.canAccessFinance;
       }
     } catch {
       authenticated = false;
@@ -600,11 +598,16 @@ if (!canAccessHighlights) {
 <script>
   const $ = (id: string) => document.getElementById(id);
   const API_BASE = '/.netlify/functions/highlights-jobs';
+  const POLL_INTERVAL_MS = 25000;
+  const MAX_UNMATCHED_DISPATCH_POLLS = 8;
 
   let activeDispatchedJobId = '';
   let activeDispatchedBy = '';
+  let unmatchedDispatchPolls = 0;
   let pollTimer: number | null = null;
   let isLoadingRuns = false;
+  let pendingRefresh = false;
+  let pendingRefreshFresh = false;
   let lastHasActiveRun = false;
   const openLogJobIds = new Set<string>();
   const logCache = new Map<string, string>();
@@ -788,6 +791,33 @@ if (!canAccessHighlights) {
     }
   }
 
+  function handleDispatchedJobTracking(runs: any[]) {
+    if (!activeDispatchedJobId) return;
+    const matched = runs.find((r: any) => String(r.display_title || '').includes(`#${activeDispatchedJobId}`));
+    if (matched) {
+      unmatchedDispatchPolls = 0;
+      updateDispatchedJobBoxFromRuns(runs);
+      if (matched.status === 'completed') {
+        activeDispatchedJobId = '';
+      }
+      return;
+    }
+
+    unmatchedDispatchPolls += 1;
+    if (unmatchedDispatchPolls >= MAX_UNMATCHED_DISPATCH_POLLS) {
+      activeDispatchedJobId = '';
+      unmatchedDispatchPolls = 0;
+      const stage = $('job-stage');
+      const extra = $('job-extra');
+      if (stage) {
+        stage.textContent = `Render dispatched (started by ${activeDispatchedBy || 'you'})`;
+      }
+      if (extra) {
+        extra.innerHTML = `<span style="color:#475569;">Could not auto-match this job in the recent runs list yet. Click <strong>Refresh</strong> on the right to check its latest status.</span>`;
+      }
+    }
+  }
+
   function scheduleAutoPoll(hasActiveRun: boolean) {
     lastHasActiveRun = hasActiveRun;
     if (pollTimer !== null) {
@@ -797,7 +827,7 @@ if (!canAccessHighlights) {
     if ((hasActiveRun || activeDispatchedJobId) && !document.hidden) {
       pollTimer = window.setTimeout(() => {
         loadRecentRenders(false);
-      }, 8000);
+      }, POLL_INTERVAL_MS);
     }
   }
 
@@ -834,6 +864,15 @@ if (!canAccessHighlights) {
       if (!res.ok) {
         throw new Error(data.error || `Failed to delete artifact (${res.status})`);
       }
+
+      // Immediately remove the deleted chip locally so UI updates even if a poll is mid-flight
+      const chip = btnEl.closest('.hl-artifact-chip');
+      const strip = chip?.parentElement;
+      chip?.remove();
+      if (strip && strip.querySelectorAll('.hl-artifact-chip').length === 0) {
+        strip.innerHTML = '<span class="hl-artifact-clean">No active artifacts (deleted or expired)</span>';
+      }
+
       await loadRecentRenders(true);
     } catch (err) {
       alert(err instanceof Error ? err.message : String(err));
@@ -843,7 +882,11 @@ if (!canAccessHighlights) {
   }
 
   async function loadRecentRenders(forceFresh = false) {
-    if (isLoadingRuns) return;
+    if (isLoadingRuns) {
+      pendingRefresh = true;
+      if (forceFresh) pendingRefreshFresh = true;
+      return;
+    }
     const list = $('cloud-runs-list');
     const dot = $('api-dot');
     const statusText = $('api-status-text');
@@ -885,19 +928,14 @@ if (!canAccessHighlights) {
 
       const runs = Array.isArray(data.runs) ? data.runs : [];
       if (!runs.length) {
+        handleDispatchedJobTracking([]);
         list.innerHTML = `<div class="hl-muted">No reel renders yet. Submit a match on the left to start your first render.</div>`;
         scheduleAutoPoll(false);
         return;
       }
 
       const hasActiveRun = runs.some((r: any) => r.status !== 'completed');
-      if (activeDispatchedJobId) {
-        const matched = runs.find((r: any) => String(r.display_title || '').includes(`#${activeDispatchedJobId}`));
-        updateDispatchedJobBoxFromRuns(runs);
-        if (matched && matched.status === 'completed') {
-          activeDispatchedJobId = '';
-        }
-      }
+      handleDispatchedJobTracking(runs);
 
       const completedOpenJobIds: string[] = [];
 
@@ -1005,6 +1043,12 @@ if (!canAccessHighlights) {
       list.innerHTML = '<div class="hl-muted" style="color:#991B1B;">Could not load recent renders. Click Refresh to try again.</div>';
     } finally {
       isLoadingRuns = false;
+      if (pendingRefresh) {
+        const runFresh = pendingRefreshFresh;
+        pendingRefresh = false;
+        pendingRefreshFresh = false;
+        void loadRecentRenders(runFresh);
+      }
     }
   }
 
@@ -1022,14 +1066,16 @@ if (!canAccessHighlights) {
 
     if (job.error) {
       activeDispatchedJobId = '';
+      unmatchedDispatchPolls = 0;
       extra.innerHTML = `<span style="color:#991B1B;font-weight:600;">${escHtml(job.error)}</span>`;
     } else {
       activeDispatchedJobId = String(job.id || '');
       activeDispatchedBy = String(job.requested_by || '');
+      unmatchedDispatchPolls = 0;
       extra.innerHTML = `
         <div class="hl-prog-wrap">
           <div class="hl-prog-head">
-            <span><strong>Queued for cloud runner…</strong> (auto-updating live every 8s)</span>
+            <span><strong>Queued for cloud runner…</strong> (auto-updating live every 25s)</span>
             <span>5%</span>
           </div>
           <div class="hl-prog-bar"><div class="hl-prog-fill" style="width:5%"></div></div>

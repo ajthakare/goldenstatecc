@@ -1,14 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
+import { addAuditLog } from '../../src/utils/auditLog';
 import { getHighlightsAccess } from './_admin-auth';
 
 const DEFAULT_REPO = 'kchetan/cricket-highlights';
 const DEFAULT_WORKFLOW = 'render-reel.yml';
 const DEFAULT_REF = 'main';
 const MAX_CONCURRENT_RUNS = 2;
+const RECENT_DISPATCH_WINDOW_MS = 30_000; // 30s window to bridge GitHub Actions run-creation lag
 const MAX_LOG_BYTES = 2 * 1024 * 1024; // 2 MB tail cap
-const RUNS_CACHE_TTL_MS = 5000;
+const RUNS_CACHE_TTL_MS = 15_000; // 15s shared runs snapshot cache (bypassed on ?fresh=1)
+const COMPLETED_ARTIFACTS_TTL_MS = 10 * 60_000; // 10 min cache for completed-run artifacts
+const COMPLETED_JOBS_TTL_MS = 60 * 60_000; // 1 hr cache for immutable completed-run jobs/steps
+const ARTIFACT_RETENTION_CUTOFF_MS = 4 * 24 * 60 * 60 * 1000; // artifacts expire in 3 days
+const MAX_PER_RUN_CACHE_ENTRIES = 50;
 
 const ALLOWED_YOUTUBE_HOSTS = new Set([
   'youtube.com',
@@ -45,11 +51,60 @@ interface CachedRunsPayload {
   payload: Record<string, unknown>;
 }
 
-let runsCache: CachedRunsPayload | null = null;
+interface ArtifactSummary {
+  id: number;
+  name: string;
+  size_mb: number;
+  expired: boolean;
+}
 
-/** Tests only: clear the short-lived runs cache. */
+interface StepSummary {
+  number: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+interface CachedCompletedJob {
+  at: number;
+  jobId: number | null;
+  steps: StepSummary[];
+}
+
+interface CachedCompletedArtifacts {
+  at: number;
+  artifacts: ArtifactSummary[];
+}
+
+let runsCache: CachedRunsPayload | null = null;
+const completedArtifactsCache = new Map<string, CachedCompletedArtifacts>();
+const completedJobsCache = new Map<string, CachedCompletedJob>();
+const recentDispatches: Array<{ at: number; jobId: string }> = [];
+
+function pruneMapSize<K, V>(map: Map<K, V>, maxSize: number) {
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function pruneRecentDispatches(now: number) {
+  for (let i = recentDispatches.length - 1; i >= 0; i--) {
+    if (now - recentDispatches[i].at > RECENT_DISPATCH_WINDOW_MS) {
+      recentDispatches.splice(i, 1);
+    }
+  }
+}
+
+/** Tests only: clear all in-memory caches and recent dispatch tracking. */
 export function _resetRunsCache(): void {
   runsCache = null;
+  completedArtifactsCache.clear();
+  completedJobsCache.clear();
+  recentDispatches.length = 0;
 }
 
 function getConfig() {
@@ -299,24 +354,29 @@ async function verifyRunBelongsToWorkflow(
   return path === `.github/workflows/${workflow}` || path.endsWith(`/${workflow}`);
 }
 
+type ArtifactOwnershipResult =
+  | { status: 'ok'; name: string; runId: number }
+  | { status: 'not_found'; name?: undefined; runId?: undefined }
+  | { status: 'forbidden'; name?: undefined; runId?: undefined };
+
 async function verifyArtifactBelongsToWorkflow(
   repo: string,
   workflow: string,
   token: string,
   artifactId: string
-): Promise<'ok' | 'not_found' | 'forbidden'> {
+): Promise<ArtifactOwnershipResult> {
   const res = await fetch(`https://api.github.com/repos/${repo}/actions/artifacts/${artifactId}`, {
     headers: ghHeaders(token),
   });
-  if (res.status === 404 || res.status === 410) return 'not_found';
-  if (!res.ok) return 'forbidden';
+  if (res.status === 404 || res.status === 410) return { status: 'not_found' };
+  if (!res.ok) return { status: 'forbidden' };
   const art = (await res.json()) as Record<string, unknown>;
-  if (art.expired) return 'not_found';
+  if (art.expired) return { status: 'not_found' };
   const wfRun = art.workflow_run as Record<string, unknown> | undefined;
   const runId = Number(wfRun?.id || 0);
-  if (!runId) return 'forbidden';
+  if (!runId) return { status: 'forbidden' };
   const belongs = await verifyRunBelongsToWorkflow(repo, workflow, token, runId);
-  return belongs ? 'ok' : 'forbidden';
+  return belongs ? { status: 'ok', name: String(art.name || 'artifact'), runId } : { status: 'forbidden' };
 }
 
 async function handleGet(event: HandlerEvent) {
@@ -340,7 +400,7 @@ async function handleGet(event: HandlerEvent) {
   if (query.download === '1' && /^\d+$/.test(dlArtifactId)) {
     try {
       const ownership = await verifyArtifactBelongsToWorkflow(repo, workflow, token, dlArtifactId);
-      if (ownership !== 'ok') {
+      if (ownership.status !== 'ok') {
         return jsonResponse(404, { error: 'Artifact not found or expired.' });
       }
       const res = await fetch(
@@ -451,30 +511,42 @@ async function handleGet(event: HandlerEvent) {
     const data = (await res.json()) as { workflow_runs?: Array<Record<string, unknown>> };
     const rawRuns = data.workflow_runs || [];
     const runIds = new Set<number>();
+    const now = Date.now();
 
     const runs = await Promise.all(
       rawRuns.map(async (r, idx) => {
         const runId = Number(r.id || 0);
         if (runId) runIds.add(runId);
 
-        let artifacts: Array<{ id: number; name: string; size_mb: number; expired: boolean }> = [];
+        const isCompleted = r.status === 'completed';
+        const runCacheKey = `${repo}:${runId}`;
+        let artifacts: ArtifactSummary[] = [];
         let jobId: number | null = null;
         let currentStep = '';
         let completedSteps = 0;
         let totalSteps = 0;
-        let progressPct = r.status === 'completed' ? 100 : r.status === 'queued' ? 4 : 10;
-        let steps: Array<{
-          number: number;
-          name: string;
-          status: string;
-          conclusion: string | null;
-          started_at: string | null;
-          completed_at: string | null;
-        }> = [];
+        let progressPct = isCompleted ? 100 : r.status === 'queued' ? 4 : 10;
+        let steps: StepSummary[] = [];
 
-        // Fetch artifacts only for successful completed runs; fetch jobs for active runs + top 3 recent runs
-        const shouldFetchArtifacts = Boolean(runId) && r.status === 'completed' && r.conclusion === 'success';
-        const shouldFetchJobs = Boolean(runId) && (r.status !== 'completed' || idx < 3);
+        // Artifacts expire in 3 days; skip API lookup for older completed runs or warm-cached runs.
+        const updatedAtMs = r.updated_at ? Date.parse(String(r.updated_at)) : NaN;
+        const withinRetention = !Number.isFinite(updatedAtMs) || now - updatedAtMs <= ARTIFACT_RETENTION_CUTOFF_MS;
+        const cachedArtifacts =
+          !forceFresh && isCompleted ? completedArtifactsCache.get(runCacheKey) : undefined;
+        const hasFreshArtifactsCache = Boolean(
+          cachedArtifacts && now - cachedArtifacts.at < COMPLETED_ARTIFACTS_TTL_MS
+        );
+        const shouldFetchArtifacts =
+          Boolean(runId) &&
+          isCompleted &&
+          r.conclusion === 'success' &&
+          withinRetention &&
+          !hasFreshArtifactsCache;
+
+        // Completed runs have immutable jobs/steps — cache them for 1h so polls only fetch active runs.
+        const cachedJob = isCompleted ? completedJobsCache.get(runCacheKey) : undefined;
+        const hasFreshJobCache = Boolean(cachedJob && now - cachedJob.at < COMPLETED_JOBS_TTL_MS);
+        const shouldFetchJobs = Boolean(runId) && (!isCompleted || (idx < 3 && !hasFreshJobCache));
 
         const [artData, jobsData] = await Promise.all([
           shouldFetchArtifacts
@@ -493,7 +565,9 @@ async function handleGet(event: HandlerEvent) {
             : Promise.resolve(null),
         ]);
 
-        if (artData && Array.isArray(artData.artifacts)) {
+        if (hasFreshArtifactsCache && cachedArtifacts) {
+          artifacts = cachedArtifacts.artifacts;
+        } else if (artData && Array.isArray(artData.artifacts)) {
           artifacts = artData.artifacts
             .filter((a: Record<string, unknown>) => !a.expired)
             .map((a: Record<string, unknown>) => ({
@@ -502,24 +576,40 @@ async function handleGet(event: HandlerEvent) {
               size_mb: Math.round((Number(a.size_in_bytes || 0) / (1024 * 1024)) * 10) / 10,
               expired: Boolean(a.expired),
             }));
+          if (isCompleted) {
+            completedArtifactsCache.set(runCacheKey, { at: now, artifacts });
+            pruneMapSize(completedArtifactsCache, MAX_PER_RUN_CACHE_ENTRIES);
+          }
         }
 
-        const primaryJob = Array.isArray(jobsData?.jobs) ? jobsData.jobs[0] : null;
-        if (primaryJob) {
-          jobId = Number(primaryJob.id) || null;
-          const rawSteps: Array<Record<string, unknown>> = Array.isArray(primaryJob.steps) ? primaryJob.steps : [];
-          const visibleSteps = rawSteps.filter((s) => {
-            const nm = String(s.name || '');
-            return nm && !nm.startsWith('Set up job') && !nm.startsWith('Complete job') && !nm.startsWith('Post ');
-          });
-          steps = visibleSteps.map((s) => ({
-            number: Number(s.number || 0),
-            name: String(s.name || ''),
-            status: String(s.status || 'queued'),
-            conclusion: s.conclusion ? String(s.conclusion) : null,
-            started_at: s.started_at ? String(s.started_at) : null,
-            completed_at: s.completed_at ? String(s.completed_at) : null,
-          }));
+        if (hasFreshJobCache && cachedJob) {
+          jobId = cachedJob.jobId;
+          steps = cachedJob.steps;
+        } else {
+          const primaryJob = Array.isArray(jobsData?.jobs) ? jobsData.jobs[0] : null;
+          if (primaryJob) {
+            jobId = Number(primaryJob.id) || null;
+            const rawSteps: Array<Record<string, unknown>> = Array.isArray(primaryJob.steps) ? primaryJob.steps : [];
+            const visibleSteps = rawSteps.filter((s) => {
+              const nm = String(s.name || '');
+              return nm && !nm.startsWith('Set up job') && !nm.startsWith('Complete job') && !nm.startsWith('Post ');
+            });
+            steps = visibleSteps.map((s) => ({
+              number: Number(s.number || 0),
+              name: String(s.name || ''),
+              status: String(s.status || 'queued'),
+              conclusion: s.conclusion ? String(s.conclusion) : null,
+              started_at: s.started_at ? String(s.started_at) : null,
+              completed_at: s.completed_at ? String(s.completed_at) : null,
+            }));
+            if (isCompleted) {
+              completedJobsCache.set(runCacheKey, { at: now, jobId, steps });
+              pruneMapSize(completedJobsCache, MAX_PER_RUN_CACHE_ENTRIES);
+            }
+          }
+        }
+
+        if (jobId !== null || steps.length > 0) {
           totalSteps = steps.length;
           completedSteps = steps.filter((s) => s.status === 'completed').length;
           const active = steps.find((s) => s.status === 'in_progress');
@@ -531,7 +621,7 @@ async function handleGet(event: HandlerEvent) {
           } else if (failed) {
             currentStep = `Failed at: ${failed.name}`;
             progressPct = totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : 100;
-          } else if (r.status === 'completed') {
+          } else if (isCompleted) {
             currentStep = r.conclusion === 'success' ? 'Reel ready to download' : String(r.conclusion || 'Completed');
             progressPct = 100;
           } else if (r.status === 'queued') {
@@ -577,7 +667,7 @@ async function handleGet(event: HandlerEvent) {
   }
 }
 
-async function handlePost(event: HandlerEvent, requesterName: string) {
+async function handlePost(event: HandlerEvent, requesterName: string, actor: string) {
   if (!isSameOriginRequest(event)) {
     return jsonResponse(403, { error: 'Forbidden: cross-origin request rejected.' });
   }
@@ -628,26 +718,51 @@ async function handlePost(event: HandlerEvent, requesterName: string) {
     return jsonResponse(400, { error: 'Invalid innings filter (must be empty, 1, or 2).' });
   }
 
-  // Concurrency guard: prevent accidental double-submits or runner exhaustion
+  // Concurrency guard (fail-closed): prevent accidental double-submits or runner exhaustion,
+  // including recent in-instance dispatches that GitHub Actions hasn't listed yet.
+  let activeRuns: Array<Record<string, unknown>> = [];
   try {
     const activeRes = await fetch(
       `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=10`,
       { headers: ghHeaders(token) }
     );
-    if (activeRes.ok) {
-      const activeData = (await activeRes.json()) as { workflow_runs?: Array<Record<string, unknown>> };
-      const activeCount = (activeData.workflow_runs || []).filter((r) => r.status !== 'completed').length;
-      if (activeCount >= MAX_CONCURRENT_RUNS) {
-        return jsonResponse(429, {
-          error: `${activeCount} renders are already queued or running. Please wait for one to finish before starting another.`,
-        });
-      }
+    if (!activeRes.ok) {
+      const txt = await activeRes.text().catch(() => '');
+      console.error(`highlights-jobs: active-run check failed (${activeRes.status}):`, txt.slice(0, 300));
+      return jsonResponse(503, {
+        error: `Could not verify active render queue (GitHub HTTP ${activeRes.status}). Please try again shortly.`,
+      });
     }
+    const activeData = (await activeRes.json()) as { workflow_runs?: Array<Record<string, unknown>> };
+    activeRuns = activeData.workflow_runs || [];
   } catch (err) {
-    console.warn('highlights-jobs: active-run check skipped due to error:', err);
+    console.error('highlights-jobs: active-run check error:', err);
+    return jsonResponse(503, {
+      error: 'Could not verify active render queue right now. Please try again shortly.',
+    });
+  }
+
+  const now = Date.now();
+  pruneRecentDispatches(now);
+  const activeCount = activeRuns.filter((r) => r.status !== 'completed').length;
+  const recentUnseenCount = recentDispatches.filter(
+    (d) => !activeRuns.some((r) => String(r.display_title || '').includes(`#${d.jobId}`))
+  ).length;
+  const effectiveActive = activeCount + recentUnseenCount;
+  if (effectiveActive >= MAX_CONCURRENT_RUNS) {
+    return jsonResponse(429, {
+      error: `${effectiveActive} renders are already queued or running. Please wait for one to finish before starting another.`,
+    });
   }
 
   const jobId = randomBytes(5).toString('hex');
+  const dispatchReservation = { at: now, jobId };
+  recentDispatches.push(dispatchReservation);
+  const releaseReservation = () => {
+    const idx = recentDispatches.indexOf(dispatchReservation);
+    if (idx !== -1) recentDispatches.splice(idx, 1);
+  };
+
   const inputs = {
     job_id: jobId,
     youtube_url: ytCheck.value,
@@ -671,12 +786,31 @@ async function handlePost(event: HandlerEvent, requesterName: string) {
       }
     );
     if (!res.ok) {
+      releaseReservation();
       const txt = await res.text().catch(() => '');
       console.error(`highlights-jobs: dispatch failed (${res.status}):`, txt.slice(0, 300));
       return jsonResponse(502, { error: `Could not start cloud render (GitHub HTTP ${res.status}).` });
     }
 
     runsCache = null;
+    await addAuditLog(
+      actor,
+      'highlights_render_dispatch',
+      `Dispatched highlights render #${jobId} (${rawMode}${playerCheck.value ? `, player: ${playerCheck.value}` : ''})`,
+      jobId,
+      {
+        job_id: jobId,
+        youtube_url: ytCheck.value,
+        ncca_url: nccaCheck.value || undefined,
+        mode: rawMode,
+        neutral: Boolean(body.neutral),
+        music: musicCheck.value,
+        player: playerCheck.value || undefined,
+        innings: rawInnings || undefined,
+        requested_by: requesterName,
+      }
+    );
+
     return jsonResponse(201, {
       id: jobId,
       status: 'dispatched',
@@ -685,12 +819,13 @@ async function handlePost(event: HandlerEvent, requesterName: string) {
       logs: [`Dispatched by ${requesterName} (${workflow}, job #${jobId}).`],
     });
   } catch (err) {
+    releaseReservation();
     console.error('highlights-jobs: dispatch error:', err);
     return jsonResponse(500, { error: 'Could not reach GitHub Actions to start render.' });
   }
 }
 
-async function handleDelete(event: HandlerEvent) {
+async function handleDelete(event: HandlerEvent, actor: string) {
   if (!isSameOriginRequest(event)) {
     return jsonResponse(403, { error: 'Forbidden: cross-origin request rejected.' });
   }
@@ -707,11 +842,12 @@ async function handleDelete(event: HandlerEvent) {
 
   try {
     const ownership = await verifyArtifactBelongsToWorkflow(repo, workflow, token, artifactId);
-    if (ownership === 'not_found') {
+    if (ownership.status === 'not_found') {
       runsCache = null;
+      completedArtifactsCache.clear();
       return jsonResponse(200, { ok: true, deleted_artifact_id: Number(artifactId), already_deleted: true });
     }
-    if (ownership === 'forbidden') {
+    if (ownership.status === 'forbidden') {
       return jsonResponse(404, { error: 'Artifact not found.' });
     }
 
@@ -721,10 +857,23 @@ async function handleDelete(event: HandlerEvent) {
     });
     if (res.status === 204 || res.ok) {
       runsCache = null;
+      if (ownership.runId) completedArtifactsCache.delete(`${repo}:${ownership.runId}`);
+      await addAuditLog(
+        actor,
+        'highlights_artifact_delete',
+        `Deleted highlights artifact ${ownership.name || artifactId} (#${artifactId})`,
+        artifactId,
+        {
+          artifact_id: Number(artifactId),
+          artifact_name: ownership.name,
+          run_id: ownership.runId,
+        }
+      );
       return jsonResponse(200, { ok: true, deleted_artifact_id: Number(artifactId) });
     }
     if (res.status === 404) {
       runsCache = null;
+      if (ownership.runId) completedArtifactsCache.delete(`${repo}:${ownership.runId}`);
       return jsonResponse(200, { ok: true, deleted_artifact_id: Number(artifactId), already_deleted: true });
     }
     const txt = await res.text().catch(() => '');
@@ -760,7 +909,8 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     });
   }
 
+  const actor = session.username || session.email || requesterName || 'admin';
   if (method === 'GET') return handleGet(event);
-  if (method === 'POST') return handlePost(event, requesterName);
-  return handleDelete(event);
+  if (method === 'POST') return handlePost(event, requesterName, actor);
+  return handleDelete(event, actor);
 };
