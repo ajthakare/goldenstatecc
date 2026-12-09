@@ -77,3 +77,4 @@
 # - YOUTUBE_API_KEY (YouTube Data API v3 key - for sync-social-feed; no OAuth needed)
 # - YOUTUBE_CHANNEL_HANDLE (Optional - defaults to the @handle in SITE_CONFIG.social.youtube.url)
 # - INSTAGRAM_APP_SECRET (Only for docs/scripts/bootstrap-instagram-token.cjs --short-lived; the *Instagram* app secret)
+# - GITHUB_HIGHLIGHTS_TOKEN (Fine-grained GitHub PAT with Actions: Read & Write on kchetan/cricket-highlights for /admin/highlights)

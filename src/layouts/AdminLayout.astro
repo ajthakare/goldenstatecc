@@ -7,6 +7,7 @@ import logo from '../assets/GSCC.svg';
 import AdminPWATopBar from '../components/AdminPWATopBar.astro';
 import AdminPWABottomNav from '../components/AdminPWABottomNav.astro';
 import { validateAdminSession } from '../middleware/auth';
+import { getAdminNavAccess } from '../../netlify/functions/_admin-auth';
 import { mainSiteHref } from '../middleware/hosts';
 import { isWinterCheckInAdminRestricted } from '../config';
 
@@ -15,7 +16,8 @@ interface Props {
   username: string;
   userRole?: 'super_admin' | 'admin';
   canAccessFinance?: boolean;
-  activePage: 'inquiries' | 'users' | 'seasons' | 'fixtures' | 'umpiring' | 'players' | 'roster' | 'availability' | 'statistics' | 'finance' | 'logs' | 'practices' | 'notifications' | 'winter-checkin' | 'summer-feedback' | 'feed' | 'rules' | 'stream';
+  canAccessHighlights?: boolean;
+  activePage: 'inquiries' | 'users' | 'seasons' | 'fixtures' | 'umpiring' | 'players' | 'roster' | 'availability' | 'statistics' | 'finance' | 'logs' | 'practices' | 'notifications' | 'winter-checkin' | 'summer-feedback' | 'feed' | 'rules' | 'stream' | 'highlights';
 }
 
 const { title, username, userRole = 'admin', activePage } = Astro.props;
@@ -28,21 +30,50 @@ const adminSession = validateAdminSession(cookieHeader);
 const hideWinterCheckInNav = isWinterCheckInAdminRestricted(adminSession?.email);
 
 // Finance nav is strictly visible to Super Admins and admins holding the Treasurer club role.
-let showFinanceNav = isSuperAdmin;
-if (!showFinanceNav) {
-  if (typeof Astro.props.canAccessFinance === 'boolean') {
-    showFinanceNav = Astro.props.canAccessFinance;
-  } else if (cookieHeader && userRole === 'admin') {
+// Highlights Studio nav is strictly visible to Super Admins and admins holding the Social Media Manager club role.
+let showFinanceNav = isSuperAdmin
+  ? true
+  : typeof Astro.props.canAccessFinance === 'boolean'
+    ? Astro.props.canAccessFinance
+    : false;
+let showHighlightsNav = isSuperAdmin
+  ? true
+  : typeof Astro.props.canAccessHighlights === 'boolean'
+    ? Astro.props.canAccessHighlights
+    : false;
+
+const needFinanceCheck = !isSuperAdmin && typeof Astro.props.canAccessFinance !== 'boolean';
+const needHighlightsCheck = !isSuperAdmin && typeof Astro.props.canAccessHighlights !== 'boolean';
+
+if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'admin') {
+  let resolvedViaFunction = false;
+  try {
+    const authRes = await fetch(`${Astro.url.origin}/.netlify/functions/auth-check`, {
+      headers: { cookie: cookieHeader },
+    });
+    if (authRes.ok) {
+      const authData = await authRes.json();
+      if (needFinanceCheck) showFinanceNav = !!authData?.user?.canAccessFinance;
+      if (needHighlightsCheck) showHighlightsNav = !!authData?.user?.canAccessHighlights;
+      resolvedViaFunction = true;
+    } else if (authRes.status === 401 || authRes.status === 403) {
+      if (needFinanceCheck) showFinanceNav = false;
+      if (needHighlightsCheck) showHighlightsNav = false;
+      resolvedViaFunction = true;
+    }
+  } catch {
+    resolvedViaFunction = false;
+  }
+
+  // Fallback for local `astro dev` where `/.netlify/functions/*` isn't mounted (single lookup for both flags)
+  if (!resolvedViaFunction && adminSession) {
     try {
-      const authRes = await fetch(`${Astro.url.origin}/.netlify/functions/auth-check`, {
-        headers: { cookie: cookieHeader },
-      });
-      if (authRes.ok) {
-        const authData = await authRes.json();
-        showFinanceNav = !!authData?.user?.canAccessFinance;
-      }
+      const navAccess = await getAdminNavAccess(adminSession);
+      if (needFinanceCheck) showFinanceNav = navAccess.canAccessFinance;
+      if (needHighlightsCheck) showHighlightsNav = navAccess.canAccessHighlights;
     } catch {
-      showFinanceNav = false;
+      if (needFinanceCheck) showFinanceNav = false;
+      if (needHighlightsCheck) showHighlightsNav = false;
     }
   }
 }
@@ -162,6 +193,18 @@ if (!showFinanceNav) {
             </svg>
             <span>Live Stream</span>
           </a>
+
+          {showHighlightsNav && (
+            <a href="/admin/highlights" class:list={['nav-item', { active: activePage === 'highlights' }]}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="18" rx="2"/>
+                <line x1="7" y1="3" x2="7" y2="21"/>
+                <line x1="17" y1="3" x2="17" y2="21"/>
+                <polygon points="10.5 9 15 12 10.5 15 10.5 9"/>
+              </svg>
+              <span>Highlights Studio</span>
+            </a>
+          )}
 
           <!-- Season Setup Section -->
           <div class="nav-group">

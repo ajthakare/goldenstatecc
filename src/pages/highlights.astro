@@ -1,0 +1,7 @@
+---
+export const prerender = false;
+
+// Highlights Studio moved into the gated Admin Panel (/admin/highlights),
+// restricted to Super Admins and Social Media Managers.
+return Astro.redirect('/admin/highlights', 302);
+---
