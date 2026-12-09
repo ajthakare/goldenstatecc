@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
+import { updateJSON } from './_blobs';
 import type { FixtureAvailability, CoreRosterAssignment, Player } from '../../src/types/player';
 
 /**
@@ -109,44 +110,45 @@ export const handler: Handler = async (
         return player && player.isActive; // Only include active players
       }) || [];
 
-    // Create a map of existing player availability records
-    const existingPlayerMap = new Map(
-      availability.playerAvailability.map((pa) => [pa.playerId, pa])
-    );
-
-    // Merge: keep existing records, add new active roster players
-    const syncedPlayerAvailability = currentRosterPlayers.map((rosterPlayer) => {
-      const existing = existingPlayerMap.get(rosterPlayer.playerId);
-      const currentName = playerNameMap.get(rosterPlayer.playerId) || rosterPlayer.playerName;
-
-      if (existing) {
-        // Keep existing availability data, but update name to current, ensure duties array exists
-        return {
-          ...existing,
-          playerName: currentName, // Update to current name from Player table
-          duties: existing.duties || [],
-        };
-      } else {
-        // Add new active roster player with default values
+    // Merge: keep existing records, add new active roster players. Applied with
+    // updateJSON on the newest stored copy, so a member's vote or an admin save
+    // made while this page loads isn't overwritten; nothing is written when the
+    // roster hasn't changed.
+    const sync = (record: FixtureAvailability): FixtureAvailability => {
+      const existingPlayerMap = new Map(record.playerAvailability.map((pa) => [pa.playerId, pa]));
+      const syncedPlayerAvailability = currentRosterPlayers.map((rosterPlayer) => {
+        const existing = existingPlayerMap.get(rosterPlayer.playerId);
+        const currentName = playerNameMap.get(rosterPlayer.playerId) || rosterPlayer.playerName;
+        if (existing) {
+          // Keep existing availability data, but update name to current, ensure duties array exists
+          return { ...existing, playerName: currentName, duties: existing.duties || [] };
+        }
+        // New active roster player with default values
         return {
           playerId: rosterPlayer.playerId,
-          playerName: currentName, // Use current name from Player table
+          playerName: currentName,
           wasAvailable: false,
           wasSelected: false,
           duties: [],
           lastUpdated: new Date().toISOString(),
         };
-      }
-    });
-
-    // Update the availability object with synced player list
-    const syncedAvailability = {
-      ...availability,
-      playerAvailability: syncedPlayerAvailability,
+      });
+      return { ...record, playerAvailability: syncedPlayerAvailability };
     };
 
-    // Save the synced availability back to storage
-    await store.setJSON(`availability-${fixtureId}`, syncedAvailability);
+    const sameRecord = (a: FixtureAvailability, b: FixtureAvailability) =>
+      JSON.stringify(a.playerAvailability) === JSON.stringify(b.playerAvailability);
+
+    let syncedAvailability = sync(availability);
+    if (!sameRecord(availability, syncedAvailability)) {
+      const saved = await updateJSON<FixtureAvailability>(store, `availability-${fixtureId}`, (current) => {
+        if (!current) return null;
+        const next = sync(current);
+        syncedAvailability = next;
+        return sameRecord(current, next) ? null : next;
+      });
+      if (saved) syncedAvailability = saved;
+    }
 
     return {
       statusCode: 200,

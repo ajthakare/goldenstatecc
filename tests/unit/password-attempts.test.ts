@@ -1,6 +1,6 @@
 /**
  * Unit Tests: the shared wrong-password limit (_password-attempts) on
- * auth-login and account-delete.
+ * auth-login, account-delete and the password change in profile-update.
  *
  * A fake Blobs store with ETags backs every store; only Date is faked, so
  * bcrypt still runs for real.
@@ -55,6 +55,7 @@ vi.mock('../../netlify/functions/_push-utils', () => ({ removePlayerDevices: asy
 
 import { handler as authLogin } from '../../netlify/functions/auth-login';
 import { handler as accountDelete } from '../../netlify/functions/account-delete';
+import { handler as profileUpdate } from '../../netlify/functions/profile-update';
 import {
   LOCKED_MESSAGE,
   MAX_FAILURES,
@@ -82,6 +83,16 @@ const del = (userId: string, password: string) =>
       host: 'goldenstatecc.org',
     },
     body: JSON.stringify({ password }),
+  });
+
+const changePassword = (userId: string, currentPassword: string, newPassword = 'new-password-123') =>
+  run(profileUpdate, {
+    httpMethod: 'POST',
+    headers: {
+      authorization: `Bearer ${createSession(userId, `${userId}@example.com`, 'member')}`,
+      host: 'goldenstatecc.org',
+    },
+    body: JSON.stringify({ currentPassword, newPassword }),
   });
 
 const errorOf = (res: HandlerResponse) => JSON.parse(res.body || '{}').error;
@@ -207,5 +218,42 @@ describe('account-delete wrong-password limit', () => {
     advance(LOCK_MS + 1000);
     expect((await del('p1', 'secret-password')).statusCode).toBe(200);
     expect(read('players', 'players-all')[0].email).toBeUndefined();
+  });
+});
+
+describe('password change (profile-update) wrong-password limit', () => {
+  it(`locks after ${MAX_FAILURES} wrong current passwords and keeps the old password`, async () => {
+    const before = read('players', 'players-all')[0].passwordHash;
+    for (let i = 0; i < MAX_FAILURES - 1; i++) {
+      expect((await changePassword('p1', 'wrong-password')).statusCode).toBe(401);
+    }
+    const locked = await changePassword('p1', 'wrong-password');
+    expect(locked.statusCode).toBe(429);
+    expect(errorOf(locked)).toBe(LOCKED_MESSAGE);
+    expect((await changePassword('p1', 'secret-password')).statusCode).toBe(429);
+    expect(read('players', 'players-all')[0].passwordHash).toBe(before);
+  });
+
+  it('shares the count with sign-in', async () => {
+    await failLogins('asha@example.com', MAX_FAILURES - 1);
+    expect((await changePassword('p1', 'wrong-password')).statusCode).toBe(429);
+    expect((await login('asha@example.com', 'secret-password')).statusCode).toBe(429);
+  });
+
+  it('the right current password changes it and clears the count', async () => {
+    await changePassword('p1', 'wrong-password');
+    expect((await changePassword('p1', 'secret-password')).statusCode).toBe(200);
+    expect(keysIn(STORE_NAME)).toEqual([]);
+    expect((await login('asha@example.com', 'new-password-123')).statusCode).toBe(200);
+  });
+
+  it("doesn't count anything when the password isn't being changed", async () => {
+    const res = await run(profileUpdate, {
+      httpMethod: 'POST',
+      headers: { authorization: `Bearer ${createSession('p1', 'p1@example.com', 'member')}`, host: 'goldenstatecc.org' },
+      body: JSON.stringify({ phone: '+1 4085551234' }),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(keysIn(STORE_NAME)).toEqual([]);
   });
 });

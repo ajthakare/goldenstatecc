@@ -93,7 +93,8 @@ const esc = (s: unknown): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+// Club time (Pacific): toISOString() is UTC, which turns into tomorrow after 4 PM in California
+const todayIso = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
 
 function downloadCsv(filename: string, csvContent: string): void {
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

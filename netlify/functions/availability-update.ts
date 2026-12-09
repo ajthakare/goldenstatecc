@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
+import { updateJSON } from './_blobs';
 import type { FixtureAvailability, PlayerAvailabilityRecord } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
 
@@ -104,10 +105,38 @@ export const handler: Handler = async (
       token: process.env.NETLIFY_AUTH_TOKEN || '',
     });
 
-    // Load availability record
-    const availability = (await store.get(`availability-${fixtureId}`, {
-      type: 'json',
-    })) as FixtureAvailability | null;
+    // Apply the changed players to the newest stored copy (updateJSON), so a
+    // member voting while the editor is open keeps their answer unless this
+    // save changes that same player
+    const updatesMap = new Map(updates.map((u: any) => [u.playerId, u]));
+    let beforeState = new Map<string, { wasAvailable: boolean; wasSelected: boolean }>();
+
+    const availability = await updateJSON<FixtureAvailability>(store, `availability-${fixtureId}`, (current) => {
+      if (!current) return null;
+      // Snapshot prior state for players being touched, so we can log a real diff
+      beforeState = new Map(
+        current.playerAvailability
+          .filter((r) => updatesMap.has(r.playerId))
+          .map((r) => [r.playerId, { wasAvailable: r.wasAvailable, wasSelected: r.wasSelected }])
+      );
+      const now = new Date().toISOString();
+      return {
+        ...current,
+        playerAvailability: current.playerAvailability.map((record) => {
+          const update: any = updatesMap.get(record.playerId);
+          if (!update) return record;
+          return {
+            ...record,
+            wasAvailable: update.wasAvailable,
+            wasSelected: update.wasSelected,
+            duties: update.duties !== undefined ? update.duties : (record.duties || []),
+            lastUpdated: now,
+          };
+        }),
+        updatedAt: now,
+        updatedBy: session.username,
+      };
+    });
 
     if (!availability) {
       return {
@@ -115,42 +144,6 @@ export const handler: Handler = async (
         body: JSON.stringify({ error: 'Availability record not found' }),
       };
     }
-
-    // Create a map for quick lookups
-    const updatesMap = new Map(
-      updates.map((u: any) => [u.playerId, u])
-    );
-
-    // Snapshot prior state for players being touched, so we can log a real diff
-    const beforeState = new Map(
-      availability.playerAvailability
-        .filter((r) => updatesMap.has(r.playerId))
-        .map((r) => [r.playerId, { wasAvailable: r.wasAvailable, wasSelected: r.wasSelected }])
-    );
-
-    // Update player availability records
-    availability.playerAvailability = availability.playerAvailability.map(
-      (record) => {
-        const update = updatesMap.get(record.playerId);
-        if (update) {
-          return {
-            ...record,
-            wasAvailable: update.wasAvailable,
-            wasSelected: update.wasSelected,
-            duties: update.duties !== undefined ? update.duties : (record.duties || []),
-            lastUpdated: new Date().toISOString(),
-          };
-        }
-        return record;
-      }
-    );
-
-    // Update availability record metadata
-    availability.updatedAt = new Date().toISOString();
-    availability.updatedBy = session.username;
-
-    // Save to Blobs
-    await store.setJSON(`availability-${fixtureId}`, availability);
 
     // Build a per-player diff of what actually changed (not just post-save totals)
     const stateLabel = (wasAvailable: boolean, wasSelected: boolean) =>

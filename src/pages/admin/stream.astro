@@ -389,6 +389,19 @@ const teams = OVERLAY_TEAMS.map((id) => ({
     }
   }
 
+  /* Installed admin app: no menu button (the top bar replaces it), so the title
+     goes back below the bar instead of being pulled up under it and clipped */
+  @media (max-width: 768px) and (display-mode: standalone) {
+    .page-header {
+      margin-top: 0;
+      padding-top: 0.75rem;
+    }
+
+    .page-title {
+      padding: 0;
+    }
+  }
+
   @media (max-width: 560px) {
     .team-grid {
       grid-template-columns: 1fr 1fr;

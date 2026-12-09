@@ -1548,9 +1548,17 @@ if (!isAdminUser) {
       // Load statistics
       if (currentSeasonId) {
         await loadStatistics();
+      } else {
+        // No seasons yet: say so instead of leaving the spinner running
+        loadingState.style.display = 'none';
+        emptyState.querySelector('.state-title').textContent = 'No seasons yet';
+        emptyState.querySelector('.state-text').textContent = 'Create a season in Seasons first, then come back to see statistics.';
+        emptyState.querySelector('button')?.remove();
+        emptyState.style.display = 'flex';
       }
     } catch (error) {
       console.error('Error loading seasons:', error);
+      loadingState.style.display = 'none';
       errorState.style.display = 'flex';
       errorText.textContent = 'Failed to load seasons: ' + error.message;
     }
@@ -1563,6 +1571,9 @@ if (!isAdminUser) {
       emptyState.style.display = 'none';
       tableContainer.style.display = 'none';
       statsGrid.style.display = 'none';
+      // Hidden until this load returns its own time, so a failed or different
+      // load never shows the previous season's "last updated"
+      document.getElementById('last-calculated').style.display = 'none';
 
       if (currentViewMode === 'season') {
         await loadSeasonStats();
@@ -1624,6 +1635,7 @@ if (!isAdminUser) {
 
       if (allResponse.ok) {
         const allStats = await allResponse.json();
+        if (allStats.calculatedAt) displayLastCalculated(allStats.calculatedAt);
         window.consolidatedStats = allStats;
         populateDetailTabs(allStats);
         populatePlainStatsTab(allStats.plainStats);
@@ -1907,7 +1919,8 @@ if (!isAdminUser) {
   function renderPlainStats() {
     if (!plainStatsRaw) return;
 
-    const teamFilter = currentTeamName;
+    // Career view hides the team picker, so it mustn't filter by the team chosen earlier
+    const teamFilter = currentViewMode === 'season' ? currentTeamName : '';
     const allPlayers = plainStatsRaw.playerStats || [];
     const teamPastFixtures = plainStatsRaw.summary?.teamPastFixtures || {};
 
