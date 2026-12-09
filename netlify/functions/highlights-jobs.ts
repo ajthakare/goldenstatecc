@@ -1,4 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { getStore } from '@netlify/blobs';
 import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { addAuditLog } from '../../src/utils/auditLog';
@@ -10,11 +12,19 @@ const DEFAULT_REF = 'main';
 const MAX_CONCURRENT_RUNS = 2;
 const RECENT_DISPATCH_WINDOW_MS = 30_000; // 30s window to bridge GitHub Actions run-creation lag
 const MAX_LOG_BYTES = 2 * 1024 * 1024; // 2 MB tail cap
+const MAX_SCORECARD_BYTES = 4 * 1024 * 1024; // 4 MB raw scorecard upload cap
+const INLINE_SCORECARD_MAX_B64_CHARS = 45_000; // Fits safely under GitHub's 65 KB workflow_dispatch inputs cap
+const SCORECARD_BLOB_STORE = 'highlights-uploads';
+const SCORECARD_URL_TTL_MS = 60 * 60_000; // 60 min (covers queue wait + 45-min runner timeout)
+const SCORECARD_MAX_DOWNLOADS = 3;
 const RUNS_CACHE_TTL_MS = 15_000; // 15s shared runs snapshot cache (bypassed on ?fresh=1)
 const COMPLETED_ARTIFACTS_TTL_MS = 10 * 60_000; // 10 min cache for completed-run artifacts
 const COMPLETED_JOBS_TTL_MS = 60 * 60_000; // 1 hr cache for immutable completed-run jobs/steps
 const ARTIFACT_RETENTION_CUTOFF_MS = 4 * 24 * 60 * 60 * 1000; // artifacts expire in 3 days
 const MAX_PER_RUN_CACHE_ENTRIES = 50;
+
+const ALLOWED_SCORECARD_EXTS = new Set(['xls', 'xlsx', 'csv', 'html']);
+const PUBLIC_SCORECARD_HOST_RE = /^((admin\.)?goldenstatecc\.org|[a-z0-9-]+--goldenstatecc\.netlify\.app)$/i;
 
 const ALLOWED_YOUTUBE_HOSTS = new Set([
   'youtube.com',
@@ -270,6 +280,183 @@ export function isAllowedDownloadRedirect(location: string): boolean {
   }
 }
 
+export type ScorecardValidationResult =
+  | { ok: true; empty: true; ext?: undefined; rawBytes?: undefined; gzB64?: undefined; error?: undefined }
+  | { ok: true; empty: false; ext: string; rawBytes: number; gzB64: string; error?: undefined }
+  | { ok: false; empty?: undefined; ext?: undefined; rawBytes?: undefined; gzB64?: undefined; error: string };
+
+const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const OLE2_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+
+export function validateScorecardUpload(rawB64: unknown, rawName: unknown): ScorecardValidationResult {
+  const str = String(rawB64 ?? '').trim();
+  if (!str) return { ok: true, empty: true };
+
+  const nameStr = String(rawName ?? 'scorecard.xlsx').trim();
+  const extMatch = nameStr.toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = extMatch ? extMatch[1] : '';
+  if (!ALLOWED_SCORECARD_EXTS.has(ext)) {
+    return { ok: false, error: 'Scorecard file must be .xls, .xlsx, .csv, or .html.' };
+  }
+
+  const stripped = str.includes(',') && str.startsWith('data:') ? str.slice(str.indexOf(',') + 1) : str;
+  const compact = stripped.replace(/\s+/g, '');
+  if (!compact || !/^[A-Za-z0-9+/=]+$/.test(compact)) {
+    return { ok: false, error: 'Uploaded scorecard file is not valid base64.' };
+  }
+  const maxB64Len = Math.ceil((MAX_SCORECARD_BYTES * 4) / 3) + 16;
+  if (compact.length > maxB64Len) {
+    return { ok: false, error: 'Scorecard file exceeds the 4 MB maximum upload size.' };
+  }
+
+  const buf = Buffer.from(compact, 'base64');
+  if (buf.length === 0) {
+    return { ok: false, error: 'Uploaded scorecard file is empty.' };
+  }
+  if (buf.length > MAX_SCORECARD_BYTES) {
+    return { ok: false, error: 'Scorecard file exceeds the 4 MB maximum upload size.' };
+  }
+
+  // Magic-byte & structure verification (blocks executables / unrelated binaries)
+  const isZip = buf.length >= 4 && buf.subarray(0, 4).equals(ZIP_MAGIC);
+  const isOle2 = buf.length >= 8 && buf.subarray(0, 8).equals(OLE2_MAGIC);
+  const hasNul = buf.includes(0);
+
+  if (ext === 'xlsx') {
+    if (!isZip) {
+      return { ok: false, error: 'Invalid .xlsx file (expected Excel OOXML workbook).' };
+    }
+  } else if (ext === 'xls') {
+    if (!isOle2 && !isZip && hasNul) {
+      return { ok: false, error: 'Invalid .xls file (expected Excel spreadsheet, HTML table, or CSV export).' };
+    }
+  } else if (ext === 'csv') {
+    if (hasNul) {
+      return { ok: false, error: 'Invalid .csv file (binary data detected).' };
+    }
+  } else if (ext === 'html') {
+    const sample = buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8');
+    if (hasNul || !/<(?:!doctype|html|table|div|body|tr)\b/i.test(sample)) {
+      return { ok: false, error: 'Invalid .html scorecard file.' };
+    }
+  }
+
+  const gzB64 = gzipSync(buf, { level: 9 }).toString('base64');
+  return { ok: true, empty: false, ext, rawBytes: buf.length, gzB64 };
+}
+
+export function signScorecardDownload(jobId: string, expMs: number, ext: string): string {
+  const secret = (process.env.SESSION_SECRET || '').trim();
+  if (!secret) throw new Error('SESSION_SECRET is not configured');
+  return createHmac('sha256', secret).update(`scorecard:${jobId}:${expMs}:${ext}`).digest('hex');
+}
+
+export function verifyScorecardDownload(
+  jobId: string,
+  expStr: string,
+  ext: string,
+  sigHex: string,
+  nowMs = Date.now()
+): boolean {
+  const secret = (process.env.SESSION_SECRET || '').trim();
+  if (!secret) return false;
+  if (!/^[0-9a-f]{10}$/.test(jobId)) return false;
+  if (!ALLOWED_SCORECARD_EXTS.has(ext)) return false;
+  if (!/^\d+$/.test(expStr)) return false;
+  const expMs = Number(expStr);
+  if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
+  if (!/^[0-9a-f]{64}$/i.test(sigHex)) return false;
+
+  const expected = createHmac('sha256', secret).update(`scorecard:${jobId}:${expMs}:${ext}`).digest('hex');
+  try {
+    return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(sigHex.toLowerCase(), 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+interface StoredScorecardBlob {
+  gzB64: string;
+  ext: string;
+  expiresAt: number;
+  remainingDownloads: number;
+}
+
+function getScorecardUploadsStore() {
+  return getStore({
+    name: SCORECARD_BLOB_STORE,
+    siteID: process.env.SITE_ID || '',
+    token: process.env.NETLIFY_AUTH_TOKEN || '',
+  });
+}
+
+async function pruneExpiredScorecards(nowMs: number): Promise<void> {
+  try {
+    const store = getScorecardUploadsStore();
+    if (typeof store.list !== 'function') return;
+    const { blobs } = await store.list();
+    for (const blob of blobs.slice(0, 20)) {
+      if (!blob.key.startsWith('scorecard-')) continue;
+      const rec = (await store.get(blob.key, { type: 'json' })) as StoredScorecardBlob | null;
+      if (!rec || !rec.expiresAt || rec.expiresAt <= nowMs) {
+        await store.delete(blob.key);
+      }
+    }
+  } catch {
+    // Best-effort cleanup only
+  }
+}
+
+async function handleSignedScorecardDownload(event: HandlerEvent) {
+  const q = event.queryStringParameters || {};
+  const jobId = (q.scorecardJobId || '').trim();
+  const expStr = (q.exp || '').trim();
+  const ext = (q.ext || '').trim().toLowerCase();
+  const sig = (q.sig || '').trim();
+
+  if (!verifyScorecardDownload(jobId, expStr, ext, sig)) {
+    return jsonResponse(401, { error: 'Invalid or expired scorecard download link.' });
+  }
+
+  try {
+    const store = getScorecardUploadsStore();
+    const key = `scorecard-${jobId}`;
+    let record: StoredScorecardBlob | null = null;
+    try {
+      record = (await store.get(key, { type: 'json', consistency: 'strong' })) as StoredScorecardBlob | null;
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'BlobsConsistencyError')) throw err;
+      record = (await store.get(key, { type: 'json' })) as StoredScorecardBlob | null;
+    }
+    if (!record || !record.gzB64 || record.ext !== ext || record.expiresAt <= Date.now() || record.remainingDownloads <= 0) {
+      if (record && typeof store.delete === 'function') {
+        await store.delete(key).catch(() => {});
+      }
+      return jsonResponse(404, { error: 'Uploaded scorecard has expired or was already consumed.' });
+    }
+
+    const nextRemaining = record.remainingDownloads - 1;
+    if (nextRemaining <= 0) {
+      if (typeof store.delete === 'function') await store.delete(key).catch(() => {});
+    } else if (typeof store.setJSON === 'function') {
+      await store.setJSON(key, { ...record, remainingDownloads: nextRemaining }).catch(() => {});
+    }
+
+    return {
+      statusCode: 200,
+      isBase64Encoded: true,
+      headers: {
+        'Content-Type': 'application/gzip',
+        'Cache-Control': 'no-store, private',
+      },
+      body: record.gzB64,
+    };
+  } catch (err) {
+    console.error('highlights-jobs: signed scorecard fetch error:', err);
+    return jsonResponse(500, { error: 'Could not retrieve uploaded scorecard.' });
+  }
+}
+
 function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\r/g, '');
 }
@@ -482,7 +669,7 @@ async function handleGet(event: HandlerEvent) {
     }
   }
 
-  // 3. Recent workflow runs + step progress + active artifacts (short 5s TTL cache to protect GitHub PAT rate limits)
+  // 3. Recent workflow runs + step progress + active artifacts (short 15s TTL cache to protect GitHub PAT rate limits)
   const cacheKey = `${repo}:${workflow}`;
   const forceFresh = query.fresh === '1';
   if (!forceFresh && runsCache && runsCache.cacheKey === cacheKey && Date.now() - runsCache.at < RUNS_CACHE_TTL_MS) {
@@ -718,6 +905,11 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     return jsonResponse(400, { error: 'Invalid innings filter (must be empty, 1, or 2).' });
   }
 
+  const scorecardCheck = validateScorecardUpload(body.scorecard_b64, body.scorecard_name);
+  if (!scorecardCheck.ok) {
+    return jsonResponse(400, { error: scorecardCheck.error });
+  }
+
   // Concurrency guard (fail-closed): prevent accidental double-submits or runner exhaustion,
   // including recent in-instance dispatches that GitHub Actions hasn't listed yet.
   let activeRuns: Array<Record<string, unknown>> = [];
@@ -763,7 +955,69 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     if (idx !== -1) recentDispatches.splice(idx, 1);
   };
 
-  const inputs = {
+  // Hybrid scorecard transfer:
+  // - <= 45 KB gzipped+base64 -> pass inline in workflow_dispatch (zero Blobs writes, works on localhost)
+  // - > 45 KB -> stage in ephemeral Netlify Blobs with a 60-min HMAC-signed HTTPS download URL
+  let scorecardGzB64 = '';
+  let scorecardUrl = '';
+  let scorecardExt = '';
+  let scorecardTransfer: 'none' | 'inline' | 'blob' = 'none';
+  let stagedBlobKey = '';
+
+  if (!scorecardCheck.empty && scorecardCheck.gzB64 && scorecardCheck.ext) {
+    scorecardExt = scorecardCheck.ext;
+    if (scorecardCheck.gzB64.length <= INLINE_SCORECARD_MAX_B64_CHARS) {
+      scorecardGzB64 = scorecardCheck.gzB64;
+      scorecardTransfer = 'inline';
+    } else {
+      const reqHost = (getHeader(event.headers, 'x-forwarded-host') || getHeader(event.headers, 'host'))
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      if (!PUBLIC_SCORECARD_HOST_RE.test(reqHost)) {
+        releaseReservation();
+        return jsonResponse(400, {
+          error:
+            'Scorecard file is too large for inline dispatch from localhost (>45 KB compressed). Use a deployed Netlify preview/prod URL or export a smaller .xls/.xlsx/.csv scorecard.',
+        });
+      }
+      if (!(process.env.SESSION_SECRET || '').trim()) {
+        releaseReservation();
+        return jsonResponse(500, { error: 'SESSION_SECRET is required to stage large scorecard uploads.' });
+      }
+      const expMs = now + SCORECARD_URL_TTL_MS;
+      const sig = signScorecardDownload(jobId, expMs, scorecardExt);
+      stagedBlobKey = `scorecard-${jobId}`;
+      try {
+        const store = getScorecardUploadsStore();
+        await store.setJSON(stagedBlobKey, {
+          gzB64: scorecardCheck.gzB64,
+          ext: scorecardExt,
+          expiresAt: expMs,
+          remainingDownloads: SCORECARD_MAX_DOWNLOADS,
+        } satisfies StoredScorecardBlob);
+        void pruneExpiredScorecards(now);
+      } catch (err) {
+        releaseReservation();
+        console.error('highlights-jobs: failed to stage scorecard blob:', err);
+        return jsonResponse(500, { error: 'Could not stage uploaded scorecard file.' });
+      }
+      scorecardUrl = `https://${reqHost}/.netlify/functions/highlights-jobs?scorecardJobId=${jobId}&exp=${expMs}&ext=${scorecardExt}&sig=${sig}`;
+      scorecardTransfer = 'blob';
+    }
+  }
+
+  const cleanupStagedBlob = async () => {
+    if (!stagedBlobKey) return;
+    try {
+      const store = getScorecardUploadsStore();
+      if (typeof store.delete === 'function') await store.delete(stagedBlobKey);
+    } catch {
+      // Best-effort rollback
+    }
+  };
+
+  const inputs: Record<string, string> = {
     job_id: jobId,
     youtube_url: ytCheck.value,
     ncca_url: nccaCheck.value,
@@ -775,6 +1029,13 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     innings: rawInnings,
     requested_by: requesterName,
   };
+  if (scorecardGzB64) {
+    inputs.scorecard_gz_b64 = scorecardGzB64;
+    inputs.scorecard_ext = scorecardExt;
+  } else if (scorecardUrl) {
+    inputs.scorecard_url = scorecardUrl;
+    inputs.scorecard_ext = scorecardExt;
+  }
 
   try {
     const res = await fetch(
@@ -787,6 +1048,7 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     );
     if (!res.ok) {
       releaseReservation();
+      await cleanupStagedBlob();
       const txt = await res.text().catch(() => '');
       console.error(`highlights-jobs: dispatch failed (${res.status}):`, txt.slice(0, 300));
       return jsonResponse(502, { error: `Could not start cloud render (GitHub HTTP ${res.status}).` });
@@ -796,12 +1058,15 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     await addAuditLog(
       actor,
       'highlights_render_dispatch',
-      `Dispatched highlights render #${jobId} (${rawMode}${playerCheck.value ? `, player: ${playerCheck.value}` : ''})`,
+      `Dispatched highlights render #${jobId} (${rawMode}${playerCheck.value ? `, player: ${playerCheck.value}` : ''}${scorecardTransfer !== 'none' ? `, scorecard: .${scorecardExt}` : ''})`,
       jobId,
       {
         job_id: jobId,
         youtube_url: ytCheck.value,
         ncca_url: nccaCheck.value || undefined,
+        has_scorecard: scorecardTransfer !== 'none',
+        scorecard_ext: scorecardExt || undefined,
+        scorecard_transfer: scorecardTransfer,
         mode: rawMode,
         neutral: Boolean(body.neutral),
         music: musicCheck.value,
@@ -816,10 +1081,12 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
       status: 'dispatched',
       stage: `Render started by ${requesterName}`,
       requested_by: requesterName,
+      scorecard_attached: scorecardTransfer !== 'none',
       logs: [`Dispatched by ${requesterName} (${workflow}, job #${jobId}).`],
     });
   } catch (err) {
     releaseReservation();
+    await cleanupStagedBlob();
     console.error('highlights-jobs: dispatch error:', err);
     return jsonResponse(500, { error: 'Could not reach GitHub Actions to start render.' });
   }
@@ -895,6 +1162,15 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
   const method = (event.httpMethod || '').toUpperCase();
   if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') {
     return jsonResponse(405, { error: 'Method not allowed.' });
+  }
+
+  // Short-lived HMAC-signed scorecard fetch used exclusively by GitHub Actions for >45 KB uploads
+  if (
+    method === 'GET' &&
+    event.queryStringParameters?.scorecardJobId &&
+    event.queryStringParameters?.sig
+  ) {
+    return handleSignedScorecardDownload(event);
   }
 
   const session = sessionFromHeaders(event.headers);

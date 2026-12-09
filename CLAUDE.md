@@ -207,7 +207,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `/admin/winter-checkin`, `/admin/summer-feedback` | Winter Check-In responses and Summer feedback: list, CSV export, delete. Hidden from admins on a restricted list in `src/config.ts` |
 | `/admin/rules` | Rules Assistant (see below) |
 | `/admin/stream` | Live Stream: set or clear each team's CricClubs match ID for its stream overlay, copy the overlay and ticker links |
-| `/admin/highlights` | Highlights Studio (Super Admins + admins holding the `Social Media Manager` club role only; `/highlights` redirects here; hidden from general admins): dispatches and tracks 9:16 Instagram Highlights Reel renders via `highlights-jobs` (`kchetan/cricket-highlights` `render-reel.yml`), with live step progress, server-proxied console logs, signed direct artifact downloads, and artifact cleanup |
+| `/admin/highlights` | Highlights Studio (Super Admins + admins holding the `Social Media Manager` club role only; `/highlights` redirects here; hidden from general admins): dispatches and tracks 9:16 Instagram Highlights Reel renders via `highlights-jobs` (`kchetan/cricket-highlights` `render-reel.yml`), with optional `.xls`/`.xlsx`/`.csv`/`.html` NCCA scorecard uploads (inline gzip+base64 ≤45 KB or ephemeral HMAC-signed Blob), live step progress, server-proxied console logs, signed direct artifact downloads, and artifact cleanup |
 | `/admin/audit-logs` | Super admin only: browse by month, search, delete old logs |
 
 ### Winter Check-In / Summer feedback
@@ -258,6 +258,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `submission-metadata` | Review status for contact form submissions (the submissions themselves are in Netlify Forms) |
 | `finance` | Per-season Finance V1 docs (`season-<seasonId>` + `seasons-index`): integer cents (`amountCents`), budget, dues, ledger, soft-voids & permanent edit history (`src/types/finance.ts`, `src/utils/finance.ts`). Backed up weekly by `backup-weekly` |
 | `audit-logs` | Admin action audit trail, by month |
+| `highlights-uploads` | Ephemeral uploaded NCCA scorecards (>45 KB gzipped) for Highlights Studio cloud renders; auto-deleted after download or 60 min TTL (not in `backup-weekly`) |
 
 Sessions aren't stored: they're signed JWTs in a cookie.
 
