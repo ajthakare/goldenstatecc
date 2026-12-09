@@ -399,6 +399,9 @@ try {
 3. **Read the session with `sessionFromHeaders(event.headers)`** (or `req.headers` in v2 functions), never the cookie directly: it accepts the website's cookie and the native app's `Authorization: Bearer` token. `tests/unit/session-from-headers.test.ts` fails for any function that reads the cookie itself
 4. **Check the role, not just the session:** `sessionFromHeaders()` accepts any signed-in user, members included. After it, call `isCurrentAdmin(session)` (or `isCurrentSuperAdmin`) from `netlify/functions/_admin-auth.ts` and return 403 if it fails. `tests/unit/admin-auth.test.ts` fails for any admin function that skips this
 
+### Change a Function the Native App Reads
+The app (jinxxlabs/gscc-app) keeps its own copy of the replies it reads. `tests/contract/app-contract.test.ts` seeds a small club, runs the real functions and checks each reply against the fields the app uses (each contract names the app file). If it fails after a change: keep the old field, or update the app first (OTA if it's JS only) and then the contract. Extra fields are fine.
+
 ### Run Maintenance Scripts
 ```bash
 # Production-safe scripts only

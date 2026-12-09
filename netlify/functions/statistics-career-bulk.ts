@@ -1,5 +1,6 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
+import { loadPlayers } from './_profile-stats';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PlayerStatistics, Player } from '../../src/types/player';
@@ -55,21 +56,15 @@ export const handler: Handler = async (
     const { playerIds, includeInactive } = params;
 
     // Get stores
-    const playersStore = getStore({
-      name: 'players-all',
-      siteID: process.env.SITE_ID || '',
-      token: process.env.NETLIFY_AUTH_TOKEN || '',
-    });
-
     const statsStore = getStore({
       name: 'player-statistics',
       siteID: process.env.SITE_ID || '',
       token: process.env.NETLIFY_AUTH_TOKEN || '',
     });
 
-    // Load all players
-    const allPlayersData = await playersStore.get('players', { type: 'json' });
-    let players = (allPlayersData as Player[]) || [];
+    // Load all players (store `players`, key `players-all`, like every other function;
+    // this used to read a `players-all` store that doesn't hold them, so Career was empty)
+    let players: Player[] = await loadPlayers();
 
     // Filter by active status
     const shouldIncludeInactive = includeInactive === 'true';
