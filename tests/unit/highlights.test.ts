@@ -13,6 +13,8 @@ let mockPlayers: any[] = [];
 let blobLookups = 0;
 let mockAuditLogs: any[] = [];
 const mockScorecardBlobs = new Map<string, any>();
+let mockSeasons: any[] = [];
+const mockFixturesBySeason = new Map<string, any[]>();
 
 vi.mock('@netlify/blobs', () => ({
   getStore: (opts: { name: string }) => {
@@ -22,6 +24,16 @@ vi.mock('@netlify/blobs', () => ({
         setJSON: async (_key: string, value: any[]) => {
           mockAuditLogs = value;
         },
+      };
+    }
+    if (opts?.name === 'seasons') {
+      return {
+        get: async () => mockSeasons,
+      };
+    }
+    if (opts?.name === 'fixtures') {
+      return {
+        get: async (key: string) => mockFixturesBySeason.get(key) ?? [],
       };
     }
     if (opts?.name === 'highlights-uploads') {
@@ -53,6 +65,7 @@ const { getHighlightsAccess, canAccessHighlights, getAdminNavAccess, _resetAdmin
 
 const {
   handler,
+  buildRecentHighlightsFixtures,
   validateYouTubeUrl,
   validateNccaUrl,
   validateMusic,
@@ -304,6 +317,8 @@ describe('highlights-jobs handler security & behavior', () => {
     blobLookups = 0;
     mockAuditLogs = [];
     mockScorecardBlobs.clear();
+    mockSeasons = [];
+    mockFixturesBySeason.clear();
     mockPlayers = [
       { id: 'sa-1', firstName: 'Chetan', lastName: 'K', role_auth: 'super_admin', registrationStatus: 'approved', clubRoles: [] },
       { id: 'sm-1', firstName: 'Ananya', lastName: 'R', role_auth: 'admin', registrationStatus: 'approved', clubRoles: ['social_media'] },
@@ -775,5 +790,202 @@ describe('highlights-jobs handler security & behavior', () => {
       queryStringParameters: params,
     });
     expect(exhausted.statusCode).toBe(404);
+  });
+
+  it('returns recent GSCC fixtures with YouTube URLs via GET ?fixtures=1 (resolving POTM & allowlisted NCCA URLs)', async () => {
+    delete process.env.GITHUB_HIGHLIGHTS_TOKEN; // Should still work without GitHub PAT
+    mockSeasons = [
+      { id: 's-win', name: '2026 Winter T20', startDate: '2026-10-01', isActive: true },
+    ];
+    mockPlayers.push({ id: 'p-aj', firstName: 'Ajinkya', lastName: 'Thakare' });
+    mockFixturesBySeason.set('fixtures-s-win', [
+      {
+        id: 'f1',
+        date: '2026-12-06',
+        time: '9:00 AM',
+        team: 'GSCC Tigers',
+        opponent: 'Pittsburg Pirates',
+        division: 'WB-D2',
+        result: 'win',
+        youtubeVideoUrl: 'https://youtu.be/part1Stream',
+        scoringAppUrl: 'https://www.nccacricket.org/NCCA/results/abc123',
+        playerOfMatch: 'p-aj',
+      },
+      {
+        id: 'f2',
+        date: '2026-11-29',
+        time: '1:00 PM',
+        team: 'GSCC Bulls',
+        opponent: 'Marin Bears',
+        division: 'WB-D3',
+        result: 'win',
+        youtubeVideoUrl: 'https://www.youtube.com/watch?v=bullsStream',
+        scoringAppUrl: 'https://cricheroes.com/scorecard/ignored-non-ncca',
+      },
+      {
+        id: 'f3-future',
+        date: '2099-05-01',
+        time: '9:00 AM',
+        team: 'GSCC Bears',
+        opponent: 'Future XI',
+        division: 'WB-D4',
+        youtubeVideoUrl: 'https://youtu.be/futureMatch',
+      },
+      {
+        id: 'f4-bad-url',
+        date: '2026-12-01',
+        time: '9:00 AM',
+        team: 'GSCC Bears',
+        opponent: 'Bad URL XI',
+        division: 'WB-D4',
+        youtubeVideoUrl: 'http://127.0.0.1:4416/ssrf',
+      },
+    ]);
+
+    const res = await callHandler({
+      httpMethod: 'GET',
+      queryStringParameters: { fixtures: '1' },
+    });
+    expect(res.statusCode).toBe(200);
+    const { fixtures } = JSON.parse(res.body || '{}');
+    expect(fixtures).toHaveLength(2);
+    expect(fixtures[0]).toMatchObject({
+      id: 'f1',
+      team: 'GSCC Tigers',
+      opponent: 'Pittsburg Pirates',
+      youtubeUrl: 'https://youtu.be/part1Stream',
+      scorecardUrl: 'https://www.nccacricket.org/NCCA/results/abc123',
+      potmName: 'Ajinkya Thakare',
+    });
+    expect(fixtures[1]).toMatchObject({
+      id: 'f2',
+      scorecardUrl: '', // Non-NCCA scoringAppUrl cleanly stripped
+      potmName: '',
+    });
+
+    // Pure helper deduplicates identical YouTube URLs
+    const deduped = buildRecentHighlightsFixtures(
+      [
+        {
+          season: { name: 'S1', startDate: '2026-01-01', isActive: true },
+          fixtures: [
+            { id: 'a', date: '2026-12-06', time: '9:00 AM', team: 'Tigers', opponent: 'A', division: 'D2', youtubeVideoUrl: 'https://youtu.be/dup' } as any,
+            { id: 'b', date: '2026-12-05', time: '9:00 AM', team: 'Tigers', opponent: 'B', division: 'D2', youtubeVideoUrl: 'https://youtu.be/dup' } as any,
+          ],
+        },
+      ],
+      [],
+      '2026-12-10'
+    );
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0].id).toBe('a');
+  });
+
+  it('validates optional youtube_url_part2 and forwards it in workflow_dispatch inputs & audit log', async () => {
+    let dispatchedInputs: Record<string, string> = {};
+    globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/runs?per_page=10')) {
+        return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+      }
+      if (u.includes('/dispatches')) {
+        dispatchedInputs = JSON.parse(String(init?.body || '{}')).inputs;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    const badPart2 = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('admin', 'sm-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        youtube_url: 'https://youtu.be/part1',
+        youtube_url_part2: 'http://127.0.0.1:4416/ssrf',
+      }),
+    });
+    expect(badPart2.statusCode).toBe(400);
+
+    const dupPart2 = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('admin', 'sm-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        youtube_url: 'https://youtu.be/part1',
+        youtube_url_part2: 'https://youtu.be/part1',
+      }),
+    });
+    expect(dupPart2.statusCode).toBe(400);
+
+    const okRes = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('admin', 'sm-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        youtube_url: 'https://youtu.be/part1',
+        youtube_url_part2: 'https://youtu.be/part2',
+      }),
+    });
+    expect(okRes.statusCode).toBe(201);
+    expect(dispatchedInputs.youtube_url).toBe('https://youtu.be/part1');
+    expect(dispatchedInputs.youtube_url_part2).toBe('https://youtu.be/part2');
+    expect(mockAuditLogs[0]?.details?.youtube_url_part2).toBe('https://youtu.be/part2');
+  });
+
+  it('cancels active workflow runs with IDOR check, audit logging, and 409 handling', async () => {
+    globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/actions/runs/555')) {
+        return new Response(JSON.stringify({ id: 555, path: '.github/workflows/other.yml' }), { status: 200 });
+      }
+      if (u.endsWith('/actions/runs/701')) {
+        return new Response(JSON.stringify({ id: 701, path: '.github/workflows/render-reel.yml' }), { status: 200 });
+      }
+      if (u.endsWith('/actions/runs/701/cancel') && init?.method === 'POST') {
+        return new Response(null, { status: 202 });
+      }
+      if (u.endsWith('/actions/runs/702')) {
+        return new Response(JSON.stringify({ id: 702, path: '.github/workflows/render-reel.yml' }), { status: 200 });
+      }
+      if (u.endsWith('/actions/runs/702/cancel') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ message: 'Cannot cancel completed run' }), { status: 409 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    const badId = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('super_admin', 'sa-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', run_id: 'not-a-number' }),
+    });
+    expect(badId.statusCode).toBe(400);
+
+    const idorCancel = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('super_admin', 'sa-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', run_id: 555 }),
+    });
+    expect(idorCancel.statusCode).toBe(404);
+
+    const okCancel = await callHandler({
+      httpMethod: 'POST',
+      headers: {
+        cookie: cookieFor('super_admin', 'sa-1'),
+        origin: 'https://admin.goldenstatecc.org',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'cancel', run_id: 701 }),
+    });
+    expect(okCancel.statusCode).toBe(200);
+    expect(JSON.parse(okCancel.body || '{}')).toEqual({ ok: true, cancelled_run_id: 701 });
+    expect(mockAuditLogs[0]).toMatchObject({
+      action: 'highlights_render_cancel',
+      target: '701',
+      details: { run_id: 701 },
+    });
+
+    const alreadyDone = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('super_admin', 'sa-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', run_id: 702 }),
+    });
+    expect(alreadyDone.statusCode).toBe(409);
   });
 });

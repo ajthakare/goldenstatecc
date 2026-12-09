@@ -93,10 +93,32 @@ if (!canAccessHighlights) {
       <section class="hl-card">
         <div class="hl-kicker">1. Match &amp; Stream Details</div>
         <form id="reel-form">
+          <div class="hl-field hl-fixture-box" id="recent-fixture-wrap" style="display:none;">
+            <label for="recent-fixture-select">Quick Fill from Recent GSCC Match (Optional)</label>
+            <select id="recent-fixture-select">
+              <option value="">Select a recent match with a YouTube stream…</option>
+            </select>
+            <div class="hl-fixture-potm" id="fixture-potm-pill" style="display:none;">
+              <span>🏆 Recorded POTM: <strong id="fixture-potm-name"></strong></span>
+              <button type="button" class="hl-link-btn" id="fixture-potm-fill">Use for Player Spotlight</button>
+            </div>
+          </div>
+
           <div class="hl-field">
             <label for="youtube_url">YouTube Match Link *</label>
             <input type="url" id="youtube_url" required maxlength="500" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." />
-            <div class="hl-hint">Supports <code>?t=1234</code> start offsets to skip pre-match warmups.</div>
+            <div class="hl-yt-foot">
+              <div class="hl-hint">Supports <code>?t=1234</code> start offsets to skip pre-match warmups.</div>
+              <button type="button" class="hl-link-btn" id="add-part2-btn">+ Add Part 2</button>
+            </div>
+          </div>
+
+          <div class="hl-field hl-part2-wrap" id="youtube-part2-wrap" style="display:none;">
+            <div class="hl-part2-head">
+              <label for="youtube_url_part2" style="margin-bottom:0;">YouTube Match Link — Part 2 (Optional)</label>
+              <button type="button" class="hl-link-btn hl-link-danger" id="remove-part2-btn">Remove</button>
+            </div>
+            <input type="url" id="youtube_url_part2" maxlength="500" placeholder="https://youtu.be/... (if livestream restarted mid-match)" />
           </div>
 
           <div class="hl-field">
@@ -706,6 +728,74 @@ if (!canAccessHighlights) {
     font-weight: 600;
     color: #991B1B;
   }
+  .hl-page .hl-fixture-box {
+    background: #FFFBEB;
+    border: 1px solid #FDE68A;
+    border-radius: 10px;
+    padding: 11px 13px;
+  }
+  .hl-page .hl-fixture-potm {
+    margin-top: 7px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: #78350F;
+  }
+  .hl-page .hl-yt-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .hl-page .hl-link-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--hl-primary);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    white-space: nowrap;
+  }
+  .hl-page .hl-link-btn:hover { opacity: 0.8; }
+  .hl-page .hl-link-danger { color: #991B1B; }
+  .hl-page .hl-part2-wrap {
+    background: #F8FAFC;
+    border: 1px solid var(--hl-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .hl-page .hl-part2-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .hl-page .hl-cancel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid #FECACA;
+    background: #FEF2F2;
+    color: #991B1B;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .hl-page .hl-cancel-btn:hover { background: #FEE2E2; border-color: #F87171; }
+  .hl-page .hl-cancel-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 </style>
 
 <script>
@@ -885,10 +975,14 @@ if (!canAccessHighlights) {
     const logBtn = jobIdStr
       ? `<button type="button" class="hl-btn-secondary hl-btn-sm" id="job-box-log-btn" data-job-id="${escHtml(jobIdStr)}">${logsOpen ? 'Hide Logs' : 'View Logs'}</button>`
       : '';
+    const cancelBtn =
+      !isDone && matched.id
+        ? `<button type="button" class="hl-cancel-btn" id="job-box-cancel-btn" data-run-id="${escHtml(matched.id)}">Cancel Render</button>`
+        : '';
 
     extra.innerHTML = `
       ${renderStepsHtml(matched)}
-      ${dlButtons || logBtn ? `<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">${dlButtons}${logBtn}</div>` : ''}
+      ${dlButtons || logBtn || cancelBtn ? `<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">${dlButtons}${logBtn}${cancelBtn}</div>` : ''}
       ${jobIdStr ? `<div class="hl-log-box" id="job-box-log-panel" style="display:${logsOpen ? 'block' : 'none'};">${logCache.get(jobIdStr) || (logsOpen ? pendingLogNote : '')}</div>` : ''}
     `;
 
@@ -901,6 +995,12 @@ if (!canAccessHighlights) {
       if (logsOpen && isDone && jobIdStr && !logCache.has(jobIdStr)) {
         fetchJobLogs(jobIdStr, jbLogPanel);
       }
+    }
+    const jbCancelBtn = $('job-box-cancel-btn') as HTMLButtonElement | null;
+    if (jbCancelBtn) {
+      jbCancelBtn.addEventListener('click', () => {
+        cancelRenderRun(jbCancelBtn.dataset.runId || '', jbCancelBtn, activeDispatchedJobId);
+      });
     }
   }
 
@@ -952,6 +1052,44 @@ if (!canAccessHighlights) {
       pollTimer = null;
     }
   });
+
+  async function cancelRenderRun(runId: string, btnEl: HTMLButtonElement, dispatchedJobId = '') {
+    if (!runId) return;
+    const ok = window.confirm(
+      'Cancel this queued/running cloud render?\n\nThis will stop the GitHub Actions runner and free the render slot.'
+    );
+    if (!ok) return;
+
+    const prevText = btnEl.textContent || 'Cancel';
+    btnEl.disabled = true;
+    btnEl.textContent = 'Cancelling…';
+
+    try {
+      const res = await fetch(API_BASE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cancel',
+          run_id: Number(runId),
+          job_id: dispatchedJobId || undefined,
+        }),
+      });
+      if (handleAuthStatus(res.status)) return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to cancel render (${res.status})`);
+      }
+      if (dispatchedJobId && activeDispatchedJobId === dispatchedJobId) {
+        activeDispatchedJobId = '';
+        unmatchedDispatchPolls = 0;
+      }
+      await loadRecentRenders(true);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err));
+      btnEl.disabled = false;
+      btnEl.textContent = prevText;
+    }
+  }
 
   async function deleteArtifact(
     artifactId: string,
@@ -1100,6 +1238,10 @@ if (!canAccessHighlights) {
           const logBtnHtml = jobIdStr
             ? `<button type="button" class="hl-btn-secondary hl-btn-sm hl-log-btn" data-job-id="${escHtml(jobIdStr)}">${logsOpen ? 'Hide Logs' : 'View Logs'}</button>`
             : '';
+          const cancelBtnHtml =
+            r.status !== 'completed' && r.id
+              ? `<button type="button" class="hl-cancel-btn hl-cancel-run-btn" data-run-id="${escHtml(r.id)}" data-run-title="${escHtml(r.display_title || '')}">Cancel</button>`
+              : '';
           const logBoxHtml = jobIdStr
             ? `<div class="hl-log-box" data-log-panel="${escHtml(jobIdStr)}" style="display:${logsOpen ? 'block' : 'none'};">${logCache.get(jobIdStr) || (logsOpen ? pendingLogNote : '')}</div>`
             : '';
@@ -1112,6 +1254,7 @@ if (!canAccessHighlights) {
               </div>
               <div class="hl-run-actions">
                 <span class="hl-run-badge ${safeStateClass}">${escHtml(String(state || '').replace('_', ' '))}</span>
+                ${cancelBtnHtml}
                 ${logBtnHtml}
               </div>
             </div>
@@ -1121,6 +1264,15 @@ if (!canAccessHighlights) {
           </div>`;
         })
         .join('');
+
+      list.querySelectorAll<HTMLButtonElement>('.hl-cancel-run-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const rid = btn.dataset.runId || '';
+          const title = btn.dataset.runTitle || '';
+          const matchedJob = activeDispatchedJobId && title.includes(`#${activeDispatchedJobId}`) ? activeDispatchedJobId : '';
+          cancelRenderRun(rid, btn, matchedJob);
+        });
+      });
 
       list.querySelectorAll<HTMLButtonElement>('.hl-del-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1314,6 +1466,102 @@ if (!canAccessHighlights) {
     });
   })();
 
+  // Part 2 YouTube stream toggle (#3)
+  (() => {
+    const addBtn = $('add-part2-btn');
+    const remBtn = $('remove-part2-btn');
+    const wrap = $('youtube-part2-wrap');
+    const inp = $('youtube_url_part2') as HTMLInputElement | null;
+    if (!addBtn || !remBtn || !wrap || !inp) return;
+
+    addBtn.addEventListener('click', () => {
+      wrap.style.display = 'block';
+      addBtn.style.display = 'none';
+      inp.focus();
+    });
+    remBtn.addEventListener('click', () => {
+      inp.value = '';
+      wrap.style.display = 'none';
+      addBtn.style.display = 'inline';
+    });
+  })();
+
+  // Quick Fill from Recent GSCC Fixtures (#2)
+  let recentFixturesList: Array<{
+    id: string;
+    date: string;
+    team: string;
+    opponent: string;
+    division: string;
+    result: string;
+    youtubeUrl: string;
+    scorecardUrl: string;
+    potmName: string;
+  }> = [];
+
+  async function loadRecentFixturesForQuickFill() {
+    const wrap = $('recent-fixture-wrap');
+    const sel = $('recent-fixture-select') as HTMLSelectElement | null;
+    const potmPill = $('fixture-potm-pill');
+    const potmNameEl = $('fixture-potm-name');
+    const potmFillBtn = $('fixture-potm-fill');
+    if (!wrap || !sel) return;
+
+    try {
+      const res = await fetch(`${API_BASE}?fixtures=1`);
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const fixtures = Array.isArray(data.fixtures) ? data.fixtures : [];
+      if (!fixtures.length) return;
+
+      recentFixturesList = fixtures;
+      sel.innerHTML =
+        '<option value="">Select a recent match with a YouTube stream…</option>' +
+        fixtures
+          .map((f: any, idx: number) => {
+            const resTag = f.result ? ` — ${f.result.charAt(0).toUpperCase()}${f.result.slice(1)}` : '';
+            const divTag = f.division ? ` (${f.division})` : '';
+            const label = `${f.date} · ${f.team} vs ${f.opponent}${divTag}${resTag}`;
+            return `<option value="${idx}">${escHtml(label)}</option>`;
+          })
+          .join('');
+      wrap.style.display = 'block';
+
+      sel.addEventListener('change', () => {
+        const idx = sel.value === '' ? -1 : Number(sel.value);
+        const f = idx >= 0 ? recentFixturesList[idx] : null;
+        if (!f) {
+          if (potmPill) potmPill.style.display = 'none';
+          return;
+        }
+        const ytInput = $('youtube_url') as HTMLInputElement | null;
+        const nccaInput = $('ncca_url') as HTMLInputElement | null;
+        if (ytInput && f.youtubeUrl) ytInput.value = f.youtubeUrl;
+        if (nccaInput) nccaInput.value = f.scorecardUrl || '';
+        if (potmPill && potmNameEl) {
+          if (f.potmName) {
+            potmNameEl.textContent = f.potmName;
+            potmPill.style.display = 'flex';
+          } else {
+            potmPill.style.display = 'none';
+          }
+        }
+      });
+
+      potmFillBtn?.addEventListener('click', () => {
+        const idx = sel.value === '' ? -1 : Number(sel.value);
+        const f = idx >= 0 ? recentFixturesList[idx] : null;
+        const playerInput = $('player') as HTMLInputElement | null;
+        if (f?.potmName && playerInput) {
+          playerInput.value = f.potmName;
+          playerInput.focus();
+        }
+      });
+    } catch {
+      // Optional enhancement; silently hide if unavailable
+    }
+  }
+
   $('reel-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const btn = $('submit-btn') as HTMLButtonElement | null;
@@ -1323,8 +1571,15 @@ if (!canAccessHighlights) {
 
     try {
       const modeVal = ($('mode') as HTMLSelectElement).value;
+      const ytPart2Input = $('youtube_url_part2') as HTMLInputElement | null;
+      const ytPart2Wrap = $('youtube-part2-wrap');
+      const ytPart2 =
+        ytPart2Input && ytPart2Wrap && ytPart2Wrap.style.display !== 'none'
+          ? ytPart2Input.value.trim()
+          : '';
       const payload: Record<string, unknown> = {
         youtube_url: ($('youtube_url') as HTMLInputElement).value.trim(),
+        youtube_url_part2: ytPart2 || undefined,
         ncca_url: ($('ncca_url') as HTMLInputElement).value.trim(),
         mode: modeVal === 'neutral' ? 'both' : modeVal,
         neutral: modeVal === 'neutral',
@@ -1361,5 +1616,6 @@ if (!canAccessHighlights) {
   });
 
   $('refresh-cloud')?.addEventListener('click', () => loadRecentRenders(true));
+  loadRecentFixturesForQuickFill();
   loadRecentRenders(false);
 </script>
