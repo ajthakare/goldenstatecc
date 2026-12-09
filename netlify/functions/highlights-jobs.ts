@@ -245,7 +245,7 @@ export function validateNccaUrl(raw: unknown): ValidationResult {
 }
 
 export function validateMusic(raw: unknown): ValidationResult {
-  const str = String(raw ?? '').trim() || 'default_hype_beat.wav';
+  const str = String(raw ?? '').trim() || 'none';
   if (!ALLOWED_MUSIC.has(str)) {
     return { ok: false, error: 'Invalid music track selection.' };
   }

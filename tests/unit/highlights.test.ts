@@ -220,7 +220,7 @@ describe('highlights-jobs validation & sanitization helpers', () => {
   });
 
   it('strictly allowlists music and validates player spotlight names', () => {
-    expect(validateMusic('')).toEqual({ ok: true, value: 'default_hype_beat.wav' });
+    expect(validateMusic('')).toEqual({ ok: true, value: 'none' });
     expect(validateMusic('default_hype_beat.wav').ok).toBe(true);
     expect(validateMusic('none').ok).toBe(true);
     expect(validateMusic('/tmp/yt_cookies.txt').ok).toBe(false);

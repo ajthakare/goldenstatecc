@@ -143,8 +143,8 @@ if (!canAccessHighlights) {
             <div class="hl-field">
               <label for="music">Background Music</label>
               <select id="music">
-                <option value="default_hype_beat.wav" selected>default_hype_beat.wav (Default)</option>
-                <option value="none">None (Ground Audio Only)</option>
+                <option value="none" selected>None (Ground Audio Only — Default)</option>
+                <option value="default_hype_beat.wav">default_hype_beat.wav</option>
               </select>
             </div>
           </div>
@@ -153,6 +153,7 @@ if (!canAccessHighlights) {
             <div class="hl-field">
               <label for="player">Player Spotlight (Optional)</label>
               <input type="text" id="player" maxlength="60" placeholder="Leave blank for full team reel" />
+              <div class="hl-hint">Enter the exact name as shown on the CricClubs scorecard (e.g. <code>Abhimanyu Karthik</code>).</div>
             </div>
             <div class="hl-field">
               <label for="innings">Innings Filter</label>
