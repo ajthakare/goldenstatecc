@@ -715,8 +715,17 @@ if (!isAdminUser) {
       display: none !important;
     }
 
+    /* admin.css gives tables min-width: 800px on phones, which made the three
+       remaining columns slide sideways; here they share the screen width */
+    .players-page .table-container {
+      overflow-x: hidden !important;
+    }
+    .players-page .table-container::after {
+      display: none !important;
+    }
     .players-page .data-table {
       width: 100% !important;
+      min-width: 0 !important;
       table-layout: fixed !important;
     }
     .players-page .data-table th,

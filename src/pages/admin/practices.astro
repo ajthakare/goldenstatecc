@@ -1011,7 +1011,8 @@ if (!isAdminUser) {
       container.innerHTML = '';
 
       // Separate upcoming and past practices
-      const today = new Date().toISOString().split('T')[0];
+      // Club time (Pacific); toISOString() is UTC and moves today's practice to Past after 4 PM
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
       const upcoming = practices.filter(p => p.date >= today && p.status === 'active');
       const past = practices.filter(p => p.date < today || p.status !== 'active');
 

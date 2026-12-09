@@ -1,6 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, verifyPassword, hashPassword } from '../../src/middleware/auth';
+import { clearFailures, lockedFor, lockedResponse, playerAttemptKey, recordFailure } from './_password-attempts';
 import { isCurrentMember } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Player } from '../../src/types/player';
@@ -110,13 +111,21 @@ export const handler: Handler = async (
         };
       }
 
+      // Same wrong-password limit as sign-in and account deletion (one shared count),
+      // so a stolen session can't guess the current password here either
+      const attemptKey = playerAttemptKey(player.id);
+      const locked = await lockedFor(attemptKey);
+      if (locked) return lockedResponse(locked);
       const isValidPassword = await verifyPassword(currentPassword, player.passwordHash);
       if (!isValidPassword) {
+        const nowLocked = await recordFailure(attemptKey);
+        if (nowLocked) return lockedResponse(nowLocked);
         return {
           statusCode: 401,
           body: JSON.stringify({ error: 'Current password is incorrect' }),
         };
       }
+      await clearFailures(attemptKey);
 
       // Hash new password
       player.passwordHash = await hashPassword(newPassword);

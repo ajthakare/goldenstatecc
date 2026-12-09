@@ -7,14 +7,27 @@ import type { FixtureAvailability, CoreRosterAssignment, Player, Season } from '
 import { readJSON, todayString } from './_profile-stats';
 import { findFixture, loadSeasonsInPlay } from './_seasons';
 import { randomUUID } from 'crypto';
+import { setJSONIf } from './_blobs';
+import { availabilityKey, availabilityStore, upsertAvailabilityIndex } from './_availability';
+
+function existingResponse(record: FixtureAvailability) {
+  return {
+    statusCode: 200,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ success: true, data: record, existed: true }),
+  };
+}
 
 /**
- * Create availability record for a fixture
+ * Get or create the availability record for a fixture
  * POST /api/availability-create
  * Requires: Valid admin session
  * Body: { fixtureId, seasonId? } — without seasonId, the fixture is looked up
  *       in the seasons in play (active, plus the neighbouring season)
- * Returns: Created FixtureAvailability
+ * Returns: { success, data: FixtureAvailability, existed } — 201 when this call
+ *          created it, 200 with the stored record when it already existed (another
+ *          tab, the app or a member's vote got there first). Created with
+ *          onlyIfNew, so two calls at once never overwrite each other.
  */
 export const handler: Handler = async (
   event: HandlerEvent,
@@ -60,11 +73,7 @@ export const handler: Handler = async (
     }
 
     // Get stores
-    const availabilityStore = getStore({
-      name: 'fixture-availability',
-      siteID: process.env.SITE_ID || '',
-      token: process.env.NETLIFY_AUTH_TOKEN || '',
-    });
+    const store = availabilityStore();
 
     const coreRosterStore = getStore({
       name: 'core-roster',
@@ -97,19 +106,10 @@ export const handler: Handler = async (
       };
     }
 
-    // Check if availability record already exists
-    const existingAvailability = await availabilityStore.get(
-      `availability-${fixtureId}`,
-      { type: 'json' }
-    );
-
+    // Already there: hand it back rather than failing
+    const existingAvailability = await store.get(availabilityKey(fixtureId), { type: 'json' });
     if (existingAvailability) {
-      return {
-        statusCode: 400,
-        body: JSON.stringify({
-          error: 'Availability record already exists for this fixture',
-        }),
-      };
+      return existingResponse(existingAvailability as FixtureAvailability);
     }
 
     // Get all roster players for the team in this season
@@ -168,16 +168,15 @@ export const handler: Handler = async (
       updatedBy: session.username,
     };
 
-    // Save to Blobs
-    await availabilityStore.setJSON(`availability-${fixtureId}`, availability);
+    // Save only if nobody created it since the check above; if someone did, theirs wins
+    const { modified } = await setJSONIf(store, availabilityKey(fixtureId), availability, { onlyIfNew: true });
+    if (!modified) {
+      const winner = (await store.get(availabilityKey(fixtureId), { type: 'json' })) as FixtureAvailability | null;
+      if (winner) return existingResponse(winner);
+    }
 
-    // Update availability index for quick lookups
-    const indexKey = `availability-index-${fixture.seasonId}`;
-    const index =
-      (await availabilityStore.get(indexKey, { type: 'json' })) as any[] | null;
-
-    const updatedIndex = index || [];
-    updatedIndex.push({
+    // Update availability index for quick lookups (one entry per fixture)
+    await upsertAvailabilityIndex(store, fixture.seasonId, {
       fixtureId: fixture.id,
       gameNumber: fixture.gameNumber,
       date: fixture.date,
@@ -185,8 +184,6 @@ export const handler: Handler = async (
       opponent: fixture.opponent,
       venue: fixture.venue,
     });
-
-    await availabilityStore.setJSON(indexKey, updatedIndex);
 
     await addAuditLog(
       session.username,
@@ -204,6 +201,7 @@ export const handler: Handler = async (
       body: JSON.stringify({
         success: true,
         data: availability,
+        existed: false,
       }),
     };
   } catch (error) {

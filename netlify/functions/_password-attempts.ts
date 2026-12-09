@@ -1,5 +1,6 @@
 /**
- * One limit on wrong passwords, shared by auth-login and account-delete:
+ * One limit on wrong passwords, shared by auth-login, account-delete and the
+ * password change in profile-update:
  * MAX_FAILURES wrong passwords within WINDOW_MS lock the account for LOCK_MS.
  * A right password clears the count.
  *

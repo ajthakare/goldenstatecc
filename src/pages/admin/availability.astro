@@ -1392,7 +1392,9 @@ if (!isAdminUser) {
     // Get today and categorize fixtures
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const todayStr = today.toISOString().split('T')[0];
+    // Local calendar dates (toISOString() is UTC and can shift the day)
+    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const todayStr = ymd(today);
 
     // Get this coming Saturday and Sunday
     const dayOfWeek = today.getDay(); // 0 = Sunday, 6 = Saturday
@@ -1401,11 +1403,11 @@ if (!isAdminUser) {
 
     const thisSaturday = new Date(today);
     thisSaturday.setDate(today.getDate() + daysUntilSaturday);
-    const thisSaturdayStr = thisSaturday.toISOString().split('T')[0];
+    const thisSaturdayStr = ymd(thisSaturday);
 
     const thisSunday = new Date(today);
     thisSunday.setDate(today.getDate() + daysUntilSunday);
-    const thisSundayStr = thisSunday.toISOString().split('T')[0];
+    const thisSundayStr = ymd(thisSunday);
 
     const sevenDaysFromNow = new Date(today);
     sevenDaysFromNow.setDate(today.getDate() + 7);

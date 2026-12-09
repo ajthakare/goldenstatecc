@@ -34,8 +34,10 @@ export const handler: Handler = async (
     const thirtyDaysFromNow = new Date(today);
     thirtyDaysFromNow.setDate(thirtyDaysFromNow.getDate() + 30);
 
-    const todayStr = today.toISOString().split('T')[0];
-    const thirtyDaysStr = thirtyDaysFromNow.toISOString().split('T')[0];
+    // Format the Pacific calendar date directly (toISOString() would shift it on a non-UTC host)
+    const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const todayStr = ymd(today);
+    const thirtyDaysStr = ymd(thirtyDaysFromNow);
 
     // Practices from every season in play: this week's can still belong to the
     // season that just ended after the next one is made active

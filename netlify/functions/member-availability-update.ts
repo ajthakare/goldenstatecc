@@ -8,6 +8,8 @@ import type { FixtureAvailability, CoreRosterAssignment, Player, PlayerAvailabil
 import { parseLocalDate, getPacificToday } from './_utils';
 import { todayString } from './_profile-stats';
 import { findFixture, loadSeasonsInPlay } from './_seasons';
+import { updateJSON } from './_blobs';
+import { availabilityKey, availabilityStore, upsertAvailabilityIndex } from './_availability';
 
 /**
  * Update member availability for a fixture (binary: true/false only, next 7 days only)
@@ -162,98 +164,66 @@ export const handler: Handler = async (
 
     const playerName = `${player.firstName} ${player.lastName}`;
 
-    // Load or create availability record for fixture
-    const availabilityStore = getStore({
-      name: 'fixture-availability',
-      siteID: process.env.SITE_ID || '',
-      token: process.env.NETLIFY_AUTH_TOKEN || '',
-    });
-    let availabilityRecord = (await availabilityStore.get(
-      `availability-${fixtureId}`,
-      { type: 'json' }
-    )) as FixtureAvailability | null;
-
+    // Load or create the fixture's record and set this player's answer. Applied
+    // with updateJSON on the newest stored copy, so two votes (or a vote and an
+    // admin opening the editor) at the same time don't overwrite each other.
+    const store = availabilityStore();
     const now = new Date().toISOString();
 
-    if (!availabilityRecord) {
-      // Create new availability record
-      availabilityRecord = {
-        id: uuidv4(),
-        fixtureId: fixture.id,
-        seasonId: fixture.seasonId,
-        gameNumber: fixture.gameNumber,
-        date: fixture.date,
-        team: fixture.team,
-        opponent: fixture.opponent,
-        venue: fixture.venue,
-        playerAvailability: [],
-        createdAt: now,
-        updatedAt: now,
-        updatedBy: session.email,
-      };
-    }
+    await updateJSON<FixtureAvailability>(store, availabilityKey(fixtureId), (current) => {
+      const availabilityRecord: FixtureAvailability = current
+        ? { ...current, playerAvailability: [...current.playerAvailability] }
+        : {
+            id: uuidv4(),
+            fixtureId: fixture.id,
+            seasonId: fixture.seasonId,
+            gameNumber: fixture.gameNumber,
+            date: fixture.date,
+            team: fixture.team,
+            opponent: fixture.opponent,
+            venue: fixture.venue,
+            playerAvailability: [],
+            createdAt: now,
+            updatedAt: now,
+            updatedBy: session.email,
+          };
 
-    // Find or create player availability record
-    let playerAvailRecord = availabilityRecord.playerAvailability.find(
-      pa => pa.playerId === playerId
-    );
+      const at = availabilityRecord.playerAvailability.findIndex((pa) => pa.playerId === playerId);
+      if (at >= 0) {
+        // Same wasAvailable field for both member and admin
+        availabilityRecord.playerAvailability[at] = {
+          ...availabilityRecord.playerAvailability[at],
+          wasAvailable: available,
+          submittedAt: now,
+          submittedBy: 'member',
+          lastUpdated: now,
+        };
+      } else {
+        availabilityRecord.playerAvailability.push({
+          playerId,
+          playerName,
+          wasAvailable: available,
+          wasSelected: false, // Admin-managed field
+          submittedAt: now,
+          submittedBy: 'member',
+          lastUpdated: now,
+        });
+      }
 
-    if (playerAvailRecord) {
-      // Update existing record - use the SAME wasAvailable field
-      playerAvailRecord.wasAvailable = available;
-      playerAvailRecord.submittedAt = now;
-      playerAvailRecord.submittedBy = 'member';
-      playerAvailRecord.lastUpdated = now;
-    } else {
-      // Create new player availability record
-      playerAvailRecord = {
-        playerId,
-        playerName,
-        wasAvailable: available, // Same field for both member and admin
-        wasSelected: false, // Admin-managed field
-        submittedAt: now,
-        submittedBy: 'member',
-        lastUpdated: now,
-      };
-      availabilityRecord.playerAvailability.push(playerAvailRecord);
-    }
+      availabilityRecord.updatedAt = now;
+      availabilityRecord.updatedBy = session.email;
+      return availabilityRecord;
+    });
 
-    // Update record metadata
-    availabilityRecord.updatedAt = now;
-    availabilityRecord.updatedBy = session.email;
-
-    // Save to Blobs
-    await availabilityStore.setJSON(`availability-${fixtureId}`, availabilityRecord);
-
-    // Update availability index for the season
-    const indexKey = `availability-index-${fixture.seasonId}`;
-    let index = (await availabilityStore.get(indexKey, { type: 'json' })) as any[] | null;
-
-    if (!index) {
-      index = [];
-    }
-
-    // Check if fixture is already in index
-    const existingIndex = index.findIndex(i => i.fixtureId === fixtureId);
-    const indexEntry = {
+    // Keep the season's index in step (one entry per fixture)
+    await upsertAvailabilityIndex(store, fixture.seasonId, {
       fixtureId: fixture.id,
       gameNumber: fixture.gameNumber,
       date: fixture.date,
       team: fixture.team,
       opponent: fixture.opponent,
       venue: fixture.venue,
-    };
-
-    if (existingIndex >= 0) {
-      // Update existing entry
-      index[existingIndex] = indexEntry;
-    } else {
-      // Add new entry
-      index.push(indexEntry);
-    }
-
-    // Save updated index
-    await availabilityStore.setJSON(indexKey, index);
+    });
 
     await addAuditLog(
       session.email!,
