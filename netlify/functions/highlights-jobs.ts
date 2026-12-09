@@ -482,7 +482,7 @@ async function handleGet(event: HandlerEvent) {
     }
   }
 
-  // 3. Recent workflow runs + step progress + active artifacts (short 5s TTL cache to protect GitHub PAT rate limits)
+  // 3. Recent workflow runs + step progress + active artifacts (short 15s TTL cache to protect GitHub PAT rate limits)
   const cacheKey = `${repo}:${workflow}`;
   const forceFresh = query.fresh === '1';
   if (!forceFresh && runsCache && runsCache.cacheKey === cacheKey && Date.now() - runsCache.at < RUNS_CACHE_TTL_MS) {
