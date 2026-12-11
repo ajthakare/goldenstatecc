@@ -2,6 +2,7 @@
 import Layout from '../layouts/Layout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import { validateAdminSession } from '../middleware/auth';
+import { SITE_CONFIG } from '../config';
 
 export const prerender = false;
 
@@ -28,12 +29,8 @@ if (session) {
     <PageHeader align="center" rule={false} kicker="Members" title="Member Registration" subtitle="Join Golden State Cricket Club as a member. After registration, an admin will review your request." />
 
     <div class="card">
-      <form id="register-form" name="registration" method="POST" data-netlify="true" netlify-honeypot="bot-field" class="space-y-4">
-        <!-- Hidden fields for Netlify -->
-        <input type="hidden" name="form-name" value="registration" />
-        <div style="display: none;">
-          <label>Don't fill this out if you're human: <input name="bot-field" /></label>
-        </div>
+      <!-- Sent to member-register by the script below. Never a Netlify Form: it has a password field -->
+      <form id="register-form" name="registration" method="POST" class="space-y-4">
         <!-- Email & Phone (side by side on desktop) -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <!-- Email -->
@@ -275,6 +272,10 @@ if (session) {
         >
           Register
         </button>
+
+        <p class="text-center text-xs text-gray-600">
+          See our <a href={SITE_CONFIG.privacyUrl} target="_blank" rel="noopener noreferrer" class="link">privacy policy</a> for how we use your information.
+        </p>
       </form>
 
       <p class="text-center text-sm text-gray-600 mt-6">
