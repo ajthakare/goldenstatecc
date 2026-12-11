@@ -3,6 +3,8 @@
  * hardened Cloud Render API (netlify/functions/highlights-jobs.ts).
  */
 
+import { randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { HandlerResponse } from '@netlify/functions';
 import { createSession } from '../../src/middleware/auth';
@@ -10,6 +12,7 @@ import { createSession } from '../../src/middleware/auth';
 let mockPlayers: any[] = [];
 let blobLookups = 0;
 let mockAuditLogs: any[] = [];
+const mockScorecardBlobs = new Map<string, any>();
 
 vi.mock('@netlify/blobs', () => ({
   getStore: (opts: { name: string }) => {
@@ -19,6 +22,20 @@ vi.mock('@netlify/blobs', () => ({
         setJSON: async (_key: string, value: any[]) => {
           mockAuditLogs = value;
         },
+      };
+    }
+    if (opts?.name === 'highlights-uploads') {
+      return {
+        get: async (key: string) => mockScorecardBlobs.get(key) ?? null,
+        setJSON: async (key: string, value: any) => {
+          mockScorecardBlobs.set(key, value);
+        },
+        delete: async (key: string) => {
+          mockScorecardBlobs.delete(key);
+        },
+        list: async () => ({
+          blobs: [...mockScorecardBlobs.keys()].map((key) => ({ key })),
+        }),
       };
     }
     return {
@@ -40,6 +57,9 @@ const {
   validateNccaUrl,
   validateMusic,
   validatePlayerName,
+  validateScorecardUpload,
+  signScorecardDownload,
+  verifyScorecardDownload,
   isAllowedDownloadRedirect,
   isSameOriginRequest,
   formatLogLines,
@@ -200,7 +220,7 @@ describe('highlights-jobs validation & sanitization helpers', () => {
   });
 
   it('strictly allowlists music and validates player spotlight names', () => {
-    expect(validateMusic('')).toEqual({ ok: true, value: 'default_hype_beat.wav' });
+    expect(validateMusic('')).toEqual({ ok: true, value: 'none' });
     expect(validateMusic('default_hype_beat.wav').ok).toBe(true);
     expect(validateMusic('none').ok).toBe(true);
     expect(validateMusic('/tmp/yt_cookies.txt').ok).toBe(false);
@@ -283,6 +303,7 @@ describe('highlights-jobs handler security & behavior', () => {
     _resetRunsCache();
     blobLookups = 0;
     mockAuditLogs = [];
+    mockScorecardBlobs.clear();
     mockPlayers = [
       { id: 'sa-1', firstName: 'Chetan', lastName: 'K', role_auth: 'super_admin', registrationStatus: 'approved', clubRoles: [] },
       { id: 'sm-1', firstName: 'Ananya', lastName: 'R', role_auth: 'admin', registrationStatus: 'approved', clubRoles: ['social_media'] },
@@ -592,5 +613,167 @@ describe('highlights-jobs handler security & behavior', () => {
 
     const badRedirect = await callHandler({ queryStringParameters: { artifactId: '888', download: '1' } });
     expect(badRedirect.statusCode).toBe(502);
+  });
+
+  it('validates uploaded scorecard extensions, magic bytes, and HMAC download signatures', () => {
+    // Valid .xlsx (ZIP header), .xls (OLE2 header & CSV text), .csv, .html
+    const zipBytes = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('fake-xlsx-content')]);
+    const ole2Bytes = Buffer.concat([
+      Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+      Buffer.from('fake-biff-xls'),
+    ]);
+    const csvText = 'Match:,Pittsburg Pirates vs GSCC Tigers\nResult:,GSCC Tigers won by 8 Wickets\n';
+    const htmlText = '<html><body><table><tr><td>Match</td><td>A vs B</td></tr></table></body></html>';
+
+    expect(validateScorecardUpload(zipBytes.toString('base64'), 'match.xlsx').ok).toBe(true);
+    expect(validateScorecardUpload(ole2Bytes.toString('base64'), 'match.xls').ok).toBe(true);
+    expect(validateScorecardUpload(Buffer.from(csvText).toString('base64'), 'match.xls').ok).toBe(true);
+    expect(validateScorecardUpload(Buffer.from(csvText).toString('base64'), 'match.csv').ok).toBe(true);
+    expect(validateScorecardUpload(Buffer.from(htmlText).toString('base64'), 'match.html').ok).toBe(true);
+
+    // Reject disallowed extensions, bogus magic bytes, binary executables
+    expect(validateScorecardUpload(Buffer.from('MZ\x00\x00exe').toString('base64'), 'evil.exe').ok).toBe(false);
+    expect(validateScorecardUpload(Buffer.from('not-a-zip').toString('base64'), 'fake.xlsx').ok).toBe(false);
+    expect(validateScorecardUpload(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]).toString('base64'), 'elf.xls').ok).toBe(false);
+    expect(validateScorecardUpload(Buffer.from('plain text without tags').toString('base64'), 'bad.html').ok).toBe(false);
+
+    // HMAC signature verification
+    const futureExp = Date.now() + 60_000;
+    const sig = signScorecardDownload('abcdef1234', futureExp, 'xls');
+    expect(verifyScorecardDownload('abcdef1234', String(futureExp), 'xls', sig)).toBe(true);
+    expect(verifyScorecardDownload('abcdef1234', String(futureExp), 'xlsx', sig)).toBe(false);
+    expect(verifyScorecardDownload('abcdef1235', String(futureExp), 'xls', sig)).toBe(false);
+    expect(verifyScorecardDownload('abcdef1234', String(Date.now() - 1000), 'xls', sig)).toBe(false);
+    expect(verifyScorecardDownload('abcdef1234', String(futureExp), 'xls', '0'.repeat(64))).toBe(false);
+  });
+
+  it('sends small scorecards inline via gzip+base64 with zero Blobs writes', async () => {
+    let dispatchedInputs: any = null;
+    globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/runs?per_page=10')) {
+        return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+      }
+      if (u.includes('/dispatches')) {
+        dispatchedInputs = JSON.parse(String(init?.body || '{}')).inputs;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    const csvContent = 'Match:,Pittsburg Pirates vs GSCC Tigers\nResult:,GSCC Tigers won by 8 Wickets\n';
+    const res = await callHandler({
+      httpMethod: 'POST',
+      headers: {
+        authorization: bearerFor('admin', 'sm-1'),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        youtube_url: 'https://youtu.be/qcE7-oOF8ic',
+        scorecard_name: 'pittsburg_vs_tigers.xls',
+        scorecard_b64: Buffer.from(csvContent, 'utf8').toString('base64'),
+      }),
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(mockScorecardBlobs.size).toBe(0);
+    expect(dispatchedInputs.scorecard_ext).toBe('xls');
+    expect(dispatchedInputs.scorecard_url).toBeUndefined();
+    expect(gunzipSync(Buffer.from(dispatchedInputs.scorecard_gz_b64, 'base64')).toString('utf8')).toBe(csvContent);
+    expect(mockAuditLogs[0].details).toMatchObject({
+      has_scorecard: true,
+      scorecard_ext: 'xls',
+      scorecard_transfer: 'inline',
+    });
+  });
+
+  it('stages >45 KB compressed scorecards in ephemeral Blobs with HMAC-signed download URL and enforces download cap', async () => {
+    let dispatchedInputs: any = null;
+    globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/runs?per_page=10')) {
+        return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+      }
+      if (u.includes('/dispatches')) {
+        dispatchedInputs = JSON.parse(String(init?.body || '{}')).inputs;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    // 55 KB incompressible ZIP-prefixed payload -> gzipped base64 exceeds 45 KB inline threshold
+    const largeXlsx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), randomBytes(55_000)]);
+
+    // Reject large upload from localhost (unreachable from GitHub Actions)
+    const localRes = await callHandler({
+      httpMethod: 'POST',
+      headers: {
+        host: 'localhost:8888',
+        authorization: bearerFor('admin', 'sm-1'),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        youtube_url: 'https://youtu.be/qcE7-oOF8ic',
+        scorecard_name: 'big_50over.xlsx',
+        scorecard_b64: largeXlsx.toString('base64'),
+      }),
+    });
+    expect(localRes.statusCode).toBe(400);
+    expect(mockScorecardBlobs.size).toBe(0);
+
+    // Succeed on production host -> stages Blob and sends signed scorecard_url
+    const prodRes = await callHandler({
+      httpMethod: 'POST',
+      headers: {
+        host: 'admin.goldenstatecc.org',
+        authorization: bearerFor('admin', 'sm-1'),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        youtube_url: 'https://youtu.be/qcE7-oOF8ic',
+        scorecard_name: 'big_50over.xlsx',
+        scorecard_b64: largeXlsx.toString('base64'),
+      }),
+    });
+    expect(prodRes.statusCode).toBe(201);
+    expect(mockScorecardBlobs.size).toBe(1);
+    expect(dispatchedInputs.scorecard_gz_b64).toBeUndefined();
+    expect(dispatchedInputs.scorecard_ext).toBe('xlsx');
+    expect(dispatchedInputs.scorecard_url).toMatch(
+      /^https:\/\/admin\.goldenstatecc\.org\/\.netlify\/functions\/highlights-jobs\?scorecardJobId=[0-9a-f]{10}&exp=\d+&ext=xlsx&sig=[0-9a-f]{64}$/
+    );
+
+    const parsedUrl = new URL(dispatchedInputs.scorecard_url);
+    const params = Object.fromEntries(parsedUrl.searchParams.entries());
+
+    // Tampered sig -> 401
+    const badSig = await callHandler({
+      httpMethod: 'GET',
+      headers: {},
+      queryStringParameters: { ...params, sig: 'f'.repeat(64) },
+    });
+    expect(badSig.statusCode).toBe(401);
+
+    // Valid signed download (up to 3 times) returns gzipped original bytes, then deletes blob (4th -> 404)
+    for (let i = 0; i < 3; i++) {
+      const dl = await callHandler({
+        httpMethod: 'GET',
+        headers: {},
+        queryStringParameters: params,
+      });
+      expect(dl.statusCode).toBe(200);
+      expect(dl.isBase64Encoded).toBe(true);
+      expect(dl.headers?.['Content-Type']).toBe('application/gzip');
+      const restored = gunzipSync(Buffer.from(dl.body || '', 'base64'));
+      expect(restored.equals(largeXlsx)).toBe(true);
+    }
+    expect(mockScorecardBlobs.size).toBe(0);
+
+    const exhausted = await callHandler({
+      httpMethod: 'GET',
+      headers: {},
+      queryStringParameters: params,
+    });
+    expect(exhausted.statusCode).toBe(404);
   });
 });

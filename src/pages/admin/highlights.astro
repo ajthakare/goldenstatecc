@@ -100,9 +100,35 @@ if (!canAccessHighlights) {
           </div>
 
           <div class="hl-field">
+            <label for="scorecard_file">Upload NCCA Scorecard (.xls / .xlsx / .csv / .html) — Recommended</label>
+            <div class="hl-dropzone" id="scorecard-dropzone" tabindex="0" role="button" aria-label="Upload NCCA scorecard file">
+              <input type="file" id="scorecard_file" accept=".xls,.xlsx,.csv,.html" class="hl-file-input" />
+              <div class="hl-drop-empty" id="scorecard-drop-empty">
+                <span class="hl-drop-icon">📊</span>
+                <div>
+                  <strong>Drop NCCA Export Excel here</strong> or <span class="hl-drop-link">browse files</span>
+                </div>
+                <div class="hl-drop-sub">Supports <code>.xls</code>, <code>.xlsx</code>, <code>.csv</code>, <code>.html</code> (max 4 MB)</div>
+              </div>
+              <div class="hl-drop-selected" id="scorecard-drop-selected" style="display:none;">
+                <div class="hl-drop-file-meta">
+                  <span class="hl-drop-badge">✓ Scorecard Attached</span>
+                  <strong id="scorecard-file-name"></strong>
+                  <span class="hl-drop-size" id="scorecard-file-size"></span>
+                </div>
+                <button type="button" class="hl-btn-secondary hl-btn-sm" id="scorecard-clear-btn">Remove</button>
+              </div>
+            </div>
+            <div class="hl-drop-err" id="scorecard-file-err" style="display:none;"></div>
+            <div class="hl-hint">
+              <strong>Bypasses Cloudflare:</strong> Open your NCCA match → <em>Info / Scorecard</em> tab → <em>Export Excel</em>, then upload it here for exact full player names, wicket dismissals, and top-3 scorecard leaders.
+            </div>
+          </div>
+
+          <div class="hl-field">
             <label for="ncca_url">NCCA / CricClubs Scorecard Link (Optional)</label>
             <input type="url" id="ncca_url" maxlength="500" placeholder="https://www.nccacricket.org/NCCA/results/... or https://cricclubs.com/..." />
-            <div class="hl-hint">If omitted or Cloudflare-protected, automatically falls back to score-ticker OCR.</div>
+            <div class="hl-hint">Used for match link in caption; if no file is uploaded and Cloudflare blocks the link, falls back to score-ticker OCR.</div>
           </div>
 
           <div class="hl-row-2">
@@ -117,8 +143,8 @@ if (!canAccessHighlights) {
             <div class="hl-field">
               <label for="music">Background Music</label>
               <select id="music">
-                <option value="default_hype_beat.wav" selected>default_hype_beat.wav (Default)</option>
-                <option value="none">None (Ground Audio Only)</option>
+                <option value="none" selected>None (Ground Audio Only — Default)</option>
+                <option value="default_hype_beat.wav">default_hype_beat.wav</option>
               </select>
             </div>
           </div>
@@ -127,6 +153,7 @@ if (!canAccessHighlights) {
             <div class="hl-field">
               <label for="player">Player Spotlight (Optional)</label>
               <input type="text" id="player" maxlength="60" placeholder="Leave blank for full team reel" />
+              <div class="hl-hint">Enter the exact name as shown on the CricClubs scorecard (e.g. <code>Abhimanyu Karthik</code>).</div>
             </div>
             <div class="hl-field">
               <label for="innings">Innings Filter</label>
@@ -592,6 +619,92 @@ if (!canAccessHighlights) {
   .hl-page .hl-log-note {
     color: #94A3B8;
     font-style: italic;
+  }
+
+  .hl-page .hl-dropzone {
+    position: relative;
+    border: 1.5px dashed #CBD5E1;
+    border-radius: 10px;
+    background: #F8FAFC;
+    padding: 13px 14px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .hl-page .hl-dropzone:hover,
+  .hl-page .hl-dropzone:focus-visible,
+  .hl-page .hl-dropzone.is-dragover {
+    border-color: var(--hl-primary);
+    background: #FFF7F6;
+    outline: none;
+  }
+  .hl-page .hl-dropzone.has-file {
+    border-style: solid;
+    border-color: #86EFAC;
+    background: #F0FDF4;
+    cursor: default;
+  }
+  .hl-page .hl-file-input {
+    display: none;
+  }
+  .hl-page .hl-drop-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 3px;
+    font-size: 13px;
+    color: var(--hl-text);
+  }
+  .hl-page .hl-drop-icon {
+    font-size: 18px;
+    line-height: 1;
+  }
+  .hl-page .hl-drop-link {
+    color: var(--hl-primary);
+    text-decoration: underline;
+    font-weight: 600;
+  }
+  .hl-page .hl-drop-sub {
+    font-size: 11.5px;
+    color: var(--hl-muted);
+  }
+  .hl-page .hl-drop-selected {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .hl-page .hl-drop-file-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: #14532D;
+    word-break: break-all;
+  }
+  .hl-page .hl-drop-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #DCFCE7;
+    color: #166534;
+    border: 1px solid #86EFAC;
+    white-space: nowrap;
+  }
+  .hl-page .hl-drop-size {
+    font-size: 11.5px;
+    color: #15803D;
+    font-weight: 600;
+  }
+  .hl-page .hl-drop-err {
+    margin-top: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #991B1B;
   }
 </style>
 
@@ -1087,6 +1200,120 @@ if (!canAccessHighlights) {
     }
   }
 
+  let selectedScorecardFile: File | null = null;
+  const ALLOWED_SCORECARD_EXT_RE = /\.(xls|xlsx|csv|html)$/i;
+  const MAX_SCORECARD_FILE_BYTES = 4 * 1024 * 1024;
+
+  function formatFileSize(bytes: number): string {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`;
+  }
+
+  function setScorecardError(msg: string) {
+    const errEl = $('scorecard-file-err');
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = msg;
+      errEl.style.display = 'block';
+    } else {
+      errEl.textContent = '';
+      errEl.style.display = 'none';
+    }
+  }
+
+  function updateScorecardDropzone(file: File | null) {
+    const dz = $('scorecard-dropzone');
+    const emptyEl = $('scorecard-drop-empty');
+    const selEl = $('scorecard-drop-selected');
+    const nameEl = $('scorecard-file-name');
+    const sizeEl = $('scorecard-file-size');
+    const fileInput = $('scorecard_file') as HTMLInputElement | null;
+    if (!dz || !emptyEl || !selEl || !nameEl || !sizeEl) return;
+
+    if (!file) {
+      selectedScorecardFile = null;
+      if (fileInput) fileInput.value = '';
+      dz.classList.remove('has-file');
+      emptyEl.style.display = 'flex';
+      selEl.style.display = 'none';
+      nameEl.textContent = '';
+      sizeEl.textContent = '';
+      setScorecardError('');
+      return;
+    }
+
+    if (!ALLOWED_SCORECARD_EXT_RE.test(file.name)) {
+      setScorecardError('Unsupported file type. Please upload a .xls, .xlsx, .csv, or .html NCCA scorecard.');
+      if (fileInput) fileInput.value = '';
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_SCORECARD_FILE_BYTES) {
+      setScorecardError('Scorecard file must be non-empty and under 4 MB.');
+      if (fileInput) fileInput.value = '';
+      return;
+    }
+
+    selectedScorecardFile = file;
+    setScorecardError('');
+    dz.classList.add('has-file');
+    emptyEl.style.display = 'none';
+    selEl.style.display = 'flex';
+    nameEl.textContent = file.name;
+    sizeEl.textContent = `(${formatFileSize(file.size)})`;
+  }
+
+  function readFileAsBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = typeof reader.result === 'string' ? reader.result : '';
+        const comma = res.indexOf(',');
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('Could not read uploaded scorecard file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  (() => {
+    const dz = $('scorecard-dropzone');
+    const fileInput = $('scorecard_file') as HTMLInputElement | null;
+    const clearBtn = $('scorecard-clear-btn');
+    if (!dz || !fileInput) return;
+
+    dz.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement)?.closest('#scorecard-clear-btn')) return;
+      fileInput.click();
+    });
+    dz.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+      if (f) updateScorecardDropzone(f);
+    });
+    dz.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      dz.classList.add('is-dragover');
+    });
+    dz.addEventListener('dragleave', () => {
+      dz.classList.remove('is-dragover');
+    });
+    dz.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      dz.classList.remove('is-dragover');
+      const f = ev.dataTransfer?.files?.[0] || null;
+      if (f) updateScorecardDropzone(f);
+    });
+    clearBtn?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      updateScorecardDropzone(null);
+    });
+  })();
+
   $('reel-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const btn = $('submit-btn') as HTMLButtonElement | null;
@@ -1096,7 +1323,7 @@ if (!canAccessHighlights) {
 
     try {
       const modeVal = ($('mode') as HTMLSelectElement).value;
-      const payload = {
+      const payload: Record<string, unknown> = {
         youtube_url: ($('youtube_url') as HTMLInputElement).value.trim(),
         ncca_url: ($('ncca_url') as HTMLInputElement).value.trim(),
         mode: modeVal === 'neutral' ? 'both' : modeVal,
@@ -1106,6 +1333,10 @@ if (!canAccessHighlights) {
         player: ($('player') as HTMLInputElement).value.trim(),
         innings: ($('innings') as HTMLSelectElement).value,
       };
+      if (selectedScorecardFile) {
+        payload.scorecard_b64 = await readFileAsBase64(selectedScorecardFile);
+        payload.scorecard_name = selectedScorecardFile.name;
+      }
 
       const res = await fetch(API_BASE, {
         method: 'POST',
