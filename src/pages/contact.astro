@@ -46,6 +46,9 @@ import { SITE_CONFIG } from '../config';
                     <textarea id="message" name="message" required rows="6" class="input w-full resize-none" placeholder="Tell us about your interest in joining or your questions…"></textarea>
                 </div>
                 <button type="submit" id="submit-btn" class="btn btn-lg btn-block">Send message</button>
+                <p class="text-xs text-muted">
+                    See our <a href={SITE_CONFIG.privacyUrl} target="_blank" rel="noopener noreferrer" class="link">privacy policy</a> for how we use your information.
+                </p>
             </form>
         </div>
 

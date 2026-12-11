@@ -5,6 +5,8 @@ export const SITE_CONFIG = {
     name: 'Golden State Cricket Club',
     location: 'Bay Area, California',
     email: 'gsbengalsinc@gmail.com',
+    // Covers this website and the GSCC app; the page lives in jinxxlabs/jinxxlabs-site
+    privacyUrl: 'https://jinxxlabs.dev/gscc/privacy/',
     description: 'Golden State Cricket Club is a part of Bengals Inc. - a 501(c)(3) non-profit organization fostering community connection through cricket across Northern California\'s Bay Area.',
 
     // Non-Profit Information

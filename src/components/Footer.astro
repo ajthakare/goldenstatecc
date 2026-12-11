@@ -77,7 +77,7 @@ const support = [
 
         <div class="mt-8 pt-5 border-t border-[color:var(--color-hairline)] text-xs text-subtle flex flex-col sm:flex-row gap-1 sm:justify-between">
             <span>&copy; {year} {SITE_CONFIG.name} — {SITE_CONFIG.location}</span>
-            <span>All rights reserved.</span>
+            <span>All rights reserved. · <a href={SITE_CONFIG.privacyUrl} class="link">Privacy policy</a></span>
         </div>
     </div>
 </footer>
@@ -86,6 +86,12 @@ const support = [
     // Guarantee the disclosure toggles even where the UA <details> rendering
     // misbehaves; no-op on desktop where the groups are always shown.
     const mq = window.matchMedia('(min-width: 1024px)');
+    // Desktop: open the groups for real. Browsers hide a closed <details>' content
+    // themselves, so CSS display alone can't show it.
+    const syncGroups = () => document.querySelectorAll<HTMLDetailsElement>('.site-footer .foot-acc')
+        .forEach((d) => { d.open = mq.matches; });
+    syncGroups();
+    mq.addEventListener('change', syncGroups);
     document.querySelectorAll('.site-footer .foot-acc > summary').forEach((sum) => {
         sum.addEventListener('click', (e) => {
             if (mq.matches) { e.preventDefault(); return; }
@@ -167,6 +173,7 @@ const support = [
     }
 
     @media (min-width: 1024px) {
+        .site-footer .foot-acc::details-content { content-visibility: visible; }
         .site-footer .foot-acc > ul { display: block; padding-bottom: 0; }
         .site-footer .foot-acc__sum {
             cursor: default;
