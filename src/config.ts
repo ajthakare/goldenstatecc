@@ -107,6 +107,21 @@ export const SITE_CONFIG = {
                 }
             } as Record<string, { captain: string; viceCaptain: string }>
         }
+    },
+
+    // The native app (jinxxlabs/gscc-app). /get-app and the "Get the new app"
+    // banner in the installed web apps read these links.
+    app: {
+        appStoreId: '6842840222',
+        appStoreUrl: 'https://apps.apple.com/app/golden-state-cricket-club/id6842840222',
+        // false while Android is a closed test on Google Play: /get-app shows the
+        // three tester steps. Set to true once the app is public on Play.
+        androidPublic: false,
+        playStoreUrl: 'https://play.google.com/store/apps/details?id=dev.jinxxlabs.gscc',
+        playOptInUrl: 'https://play.google.com/apps/testing/dev.jinxxlabs.gscc',
+        playGroupUrl: 'https://groups.google.com/g/gscc-app-android',
+        // How long ✕ hides the banner in the installed web apps
+        bannerDismissDays: 2
     }
 };
 

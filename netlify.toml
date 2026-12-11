@@ -25,6 +25,20 @@
 [functions."cricclubs-live-score"]
   external_node_modules = ["@sparticuz/chromium", "puppeteer-core"]
 
+# The old "add the web app to your home screen" guide was shared in WhatsApp;
+# send those links to the store-app install page instead
+[[redirects]]
+  from = "/install-guide/*"
+  to = "/get-app"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/install-guide"
+  to = "/get-app"
+  status = 301
+  force = true
+
 # Redirects for admin panel (SPA-like routing)
 [[redirects]]
   from = "/admin/*"

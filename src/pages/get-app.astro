@@ -1,0 +1,191 @@
+---
+export const prerender = false;
+
+// The one link members get for installing the native app (WhatsApp, QR on
+// notices, the banner in the installed web apps). /app is NOT this page: it's
+// the installed web app's start page (manifest.json start_url).
+import Layout from '../layouts/Layout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import { SITE_CONFIG } from '../config';
+import { detectStorePlatform } from '../utils/device';
+
+const app = SITE_CONFIG.app;
+const platform = detectStorePlatform(Astro.request.headers.get('user-agent'));
+// The phone's own store first; on a computer (or a guess we can't make) both, side by side
+const order = platform === 'android' ? ['android', 'ios'] : ['ios', 'android'];
+const onPhone = platform !== 'other';
+---
+
+<Layout title="Get the app - Golden State Cricket Club">
+    <PageHeader
+        kicker="Members"
+        title="Get the GSCC app"
+        subtitle="Fixtures, availability, practice and club news on your phone. For club members: sign in with your goldenstatecc.org account."
+    />
+
+    <div class:list={["get-app", { "get-app--phone": onPhone }]}>
+        {order.map((store, i) => {
+            const card = store === 'ios' ? (
+                <section class="store-card" id="iphone">
+                    <h2 class="store-card__title">iPhone</h2>
+                    <p class="store-card__text">Free on the App Store.</p>
+                    <a href={app.appStoreUrl} class="btn btn-lg store-card__btn" rel="noopener">Download on the App Store</a>
+                </section>
+            ) : app.androidPublic ? (
+                <section class="store-card" id="android">
+                    <h2 class="store-card__title">Android</h2>
+                    <p class="store-card__text">Free on Google Play.</p>
+                    <a href={app.playStoreUrl} class="btn btn-lg store-card__btn" rel="noopener">Get it on Google Play</a>
+                </section>
+            ) : (
+                <section class="store-card" id="android">
+                    <h2 class="store-card__title">Android</h2>
+                    <p class="store-card__text">
+                        The Android app is in testing on Google Play, so it takes three steps. Use the same
+                        personal Gmail account for all three (work or school accounts often can't join).
+                    </p>
+                    <ol class="steps">
+                        <li>
+                            <span>Join the club's Android testers group. If it asks, request to join and we'll approve you.</span>
+                            <a href={app.playGroupUrl} class="btn btn-secondary btn-sm" rel="noopener">Join the group</a>
+                        </li>
+                        <li>
+                            <span>Become a tester.</span>
+                            <a href={app.playOptInUrl} class="btn btn-secondary btn-sm" rel="noopener">Become a tester</a>
+                        </li>
+                        <li>
+                            <span>Install the app from Google Play. If Play says it isn't available, wait a few minutes after step 2 and try again.</span>
+                            <a href={app.playStoreUrl} class="btn btn-sm" rel="noopener">Install from Google Play</a>
+                        </li>
+                    </ol>
+                </section>
+            );
+
+            // On a phone the other store folds away under a small link
+            return onPhone && i === 1 ? (
+                <details class="other-store">
+                    <summary>{store === 'ios' ? 'Using an iPhone instead?' : 'Using an Android phone instead?'}</summary>
+                    {card}
+                </details>
+            ) : card;
+        })}
+
+        {!onPhone && (
+            <section class="qr-card">
+                <img src="/get-app/qr.svg" alt="QR code for goldenstatecc.org/get-app" width="160" height="160" />
+                <p>Scan with your phone's camera to open this page there.</p>
+            </section>
+        )}
+    </div>
+
+    <p class="get-app-note">
+        No account yet? <a href="/register">Register on the website</a>; the club approves new members, then you can sign in to the app.
+        Using the old web app from your home screen? Install this one instead and remove the old icon.
+    </p>
+</Layout>
+
+<style>
+    .get-app {
+        display: grid;
+        gap: 1.25rem;
+        grid-template-columns: 1fr;
+        align-items: start;
+    }
+    @media (min-width: 768px) {
+        .get-app:not(.get-app--phone) {
+            grid-template-columns: 1fr 1fr;
+        }
+        .get-app:not(.get-app--phone) .qr-card {
+            grid-column: 1 / -1;
+        }
+    }
+
+    .store-card,
+    .qr-card {
+        background: #fff;
+        border: 1px solid var(--color-border, #E9E4DD);
+        border-radius: 1rem;
+        padding: 1.5rem;
+    }
+    .store-card__title {
+        font-size: 1.25rem;
+        font-weight: 800;
+        color: var(--color-ink, #1A1614);
+        margin: 0 0 0.25rem;
+    }
+    .store-card__text {
+        color: var(--color-text-muted, #5f5853);
+        margin: 0 0 1rem;
+    }
+    .store-card__btn {
+        display: block;
+        text-align: center;
+    }
+
+    .steps {
+        list-style: none;
+        counter-reset: step;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        gap: 0.9rem;
+    }
+    .steps li {
+        counter-increment: step;
+        position: relative;
+        padding-left: 2.25rem;
+        display: grid;
+        gap: 0.5rem;
+        justify-items: start;
+    }
+    .steps li::before {
+        content: counter(step);
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1.6rem;
+        height: 1.6rem;
+        border-radius: 999px;
+        background: var(--color-maroon-600, #8C1D18);
+        color: #fff;
+        font-weight: 700;
+        font-size: 0.85rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .other-store summary {
+        cursor: pointer;
+        color: var(--color-primary, #8C1D18);
+        font-weight: 600;
+        padding: 0.25rem 0;
+    }
+    .other-store[open] summary {
+        margin-bottom: 0.75rem;
+    }
+
+    .qr-card {
+        display: flex;
+        align-items: center;
+        gap: 1.25rem;
+    }
+    .qr-card img {
+        flex-shrink: 0;
+        border-radius: 0.5rem;
+    }
+    .qr-card p {
+        margin: 0;
+        color: var(--color-text-muted, #5f5853);
+    }
+
+    .get-app-note {
+        margin-top: 1.5rem;
+        font-size: 0.9rem;
+        color: var(--color-text-muted, #5f5853);
+    }
+    .get-app-note a {
+        color: var(--color-primary, #8C1D18);
+        text-decoration: underline;
+    }
+</style>
