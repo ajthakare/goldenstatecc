@@ -6,6 +6,7 @@ import interWoff2 from '@fontsource-variable/inter/files/inter-latin-wght-normal
 import logo from '../assets/GSCC.svg';
 import AdminPWATopBar from '../components/AdminPWATopBar.astro';
 import AdminPWABottomNav from '../components/AdminPWABottomNav.astro';
+import GetAppBanner from '../components/GetAppBanner.astro';
 import { validateAdminSession } from '../middleware/auth';
 import { getAdminNavAccess } from '../../netlify/functions/_admin-auth';
 import { mainSiteHref } from '../middleware/hosts';
@@ -353,6 +354,7 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
 
       <!-- Main Content -->
       <main class="main-content">
+        <GetAppBanner getAppHref={mainSiteHref(Astro.url, '/get-app')} />
         <slot />
       </main>
     </div>
@@ -814,18 +816,6 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
       });
     </script>
 
-    <!-- Admin PWA Install Banner -->
-    <div id="admin-pwa-install-banner" style="display:none;" role="banner" aria-label="Install app">
-      <img src="/icons/icon-192.png" alt="GSCC Admin" width="36" height="36" class="admin-pwa-install-icon" />
-      <span class="admin-pwa-install-text">Install the GSCC Admin app</span>
-      <button id="admin-pwa-install-btn" class="admin-pwa-install-action">Install</button>
-      <button id="admin-pwa-install-dismiss" class="admin-pwa-install-close" aria-label="Dismiss">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-        </svg>
-      </button>
-    </div>
-
     <!-- Service Worker Registration (for Admin PWA) -->
     <script>
       if ('serviceWorker' in navigator) {
@@ -834,45 +824,9 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
         });
       }
 
-      // Admin PWA Install Prompt
-      let deferredPrompt: any = null;
-
-      window.addEventListener('beforeinstallprompt', (e) => {
-        e.preventDefault();
-        deferredPrompt = e;
-
-        const dismissed = localStorage.getItem('gscc-admin-pwa-dismissed');
-        if (dismissed) {
-          const thirtyDays = 30 * 24 * 60 * 60 * 1000;
-          if (Date.now() - parseInt(dismissed, 10) < thirtyDays) return;
-        }
-
-        const banner = document.getElementById('admin-pwa-install-banner');
-        if (banner) banner.style.display = 'flex';
-      });
-
-      document.getElementById('admin-pwa-install-btn')?.addEventListener('click', async () => {
-        if (!deferredPrompt) return;
-        deferredPrompt.prompt();
-        const { outcome } = await deferredPrompt.userChoice;
-        if (outcome === 'accepted') {
-          const banner = document.getElementById('admin-pwa-install-banner');
-          if (banner) banner.style.display = 'none';
-        }
-        deferredPrompt = null;
-      });
-
-      document.getElementById('admin-pwa-install-dismiss')?.addEventListener('click', () => {
-        const banner = document.getElementById('admin-pwa-install-banner');
-        if (banner) banner.style.display = 'none';
-        localStorage.setItem('gscc-admin-pwa-dismissed', Date.now().toString());
-      });
-
-      window.addEventListener('appinstalled', () => {
-        const banner = document.getElementById('admin-pwa-install-banner');
-        if (banner) banner.style.display = 'none';
-        deferredPrompt = null;
-      });
+      // The web apps are being retired for the store apps (/get-app), so the
+      // browser's own "Install app" prompt is suppressed rather than offered.
+      window.addEventListener('beforeinstallprompt', (e) => e.preventDefault());
 
       // Admin PWA layout: measure chrome heights and fix main-content between bars
       function applyAdminPWALayout() {
@@ -910,78 +864,6 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
       :root {
         --admin-pwa-topbar-height: 52px;
         --admin-pwa-bottomnav-height: 56px;
-      }
-
-      /* Admin PWA Install Banner */
-      #admin-pwa-install-banner {
-        position: fixed;
-        bottom: 0;
-        left: 0;
-        right: 0;
-        z-index: 9999;
-        align-items: center;
-        gap: 12px;
-        padding: 12px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-        background: var(--color-ink, #1A1614);
-        border-top: 2px solid var(--color-gold-500, #C9A227);
-        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.3);
-      }
-
-      .admin-pwa-install-icon {
-        border-radius: 8px;
-        flex-shrink: 0;
-      }
-
-      .admin-pwa-install-text {
-        flex: 1;
-        font-size: 14px;
-        font-weight: 600;
-        color: #fff;
-        min-width: 0;
-      }
-
-      .admin-pwa-install-action {
-        flex-shrink: 0;
-        padding: 8px 20px;
-        background: #E9C86B;
-        color: #1A1614;
-        border: none;
-        border-radius: 8px;
-        font-size: 14px;
-        font-weight: 700;
-        cursor: pointer;
-        transition: opacity 0.2s;
-      }
-
-      .admin-pwa-install-action:hover {
-        opacity: 0.85;
-      }
-
-      .admin-pwa-install-close {
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 32px;
-        height: 32px;
-        background: none;
-        border: none;
-        color: rgba(255, 255, 255, 0.7);
-        cursor: pointer;
-        border-radius: 6px;
-        transition: background 0.2s;
-      }
-
-      .admin-pwa-install-close:hover {
-        background: rgba(255, 255, 255, 0.12);
-        color: #fff;
-      }
-
-      @media (display-mode: standalone) {
-        /* Hide install banner in standalone mode */
-        #admin-pwa-install-banner {
-          display: none !important;
-        }
       }
 
       @media (display-mode: standalone) {
