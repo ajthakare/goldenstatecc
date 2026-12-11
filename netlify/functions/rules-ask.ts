@@ -2,6 +2,7 @@ import { Handler, HandlerEvent } from '@netlify/functions';
 import Anthropic from '@anthropic-ai/sdk';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
+import { addAuditLog } from '../../src/utils/auditLog';
 import rules from '../../src/data/ncca-rules.json';
 import { DOCUMENTS } from '../../src/data/documents';
 import { documentUrl, pageAt } from '../../src/utils/documents';
@@ -18,6 +19,8 @@ import { documentUrl, pageAt } from '../../src/utils/documents';
  * comfortably, so there's no search step to miss the right rule), with citations
  * on so each claim comes back tied to the exact text it quotes.
  * Needs ANTHROPIC_API_KEY; RULES_MODEL overrides the model.
+ * Every question sent to Claude goes in the audit log: who, model, time and tokens,
+ * or the error. Never the question itself.
  */
 
 interface Source {
@@ -154,14 +157,25 @@ export const handler: Handler = async (event: HandlerEvent) => {
     .map((h: any) => ({ question: asText(h?.question, MAX_QUESTION), answer: asText(h?.answer, 4000) }))
     .filter((h: { question: string; answer: string }) => h.question && h.answer);
 
+  const actor = session.username || session.email;
+  const startedAt = Date.now();
   try {
     const client = new Anthropic({ maxRetries: 1 });
-    const startedAt = Date.now();
     const response = await client.messages.create(buildRequest(question, history));
 
     // Time and token counts only (never the question), so speed against the
     // function time limit and the cost can be checked in the function log
-    console.log('rules-ask usage', JSON.stringify({ ms: Date.now() - startedAt, model: response.model, ...response.usage }));
+    const ms = Date.now() - startedAt;
+    console.log('rules-ask usage', JSON.stringify({ ms, model: response.model, ...response.usage }));
+    await addAuditLog(actor, 'rules_question', 'Asked the Rules Assistant a question', undefined, {
+      model: response.model,
+      seconds: (ms / 1000).toFixed(1),
+      inputTokens: response.usage.input_tokens,
+      cacheWriteTokens: response.usage.cache_creation_input_tokens ?? 0,
+      cacheReadTokens: response.usage.cache_read_input_tokens ?? 0,
+      outputTokens: response.usage.output_tokens,
+      stopReason: response.stop_reason,
+    });
 
     if (response.stop_reason === 'refusal') {
       return json(200, { parts: [{ text: 'The assistant could not answer that question. Try rephrasing it.', sources: [] }], sources: [] });
@@ -170,6 +184,12 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(200, formatAnswer(response.content));
   } catch (error) {
     console.error('Rules Assistant error:', error);
+    await addAuditLog(actor, 'rules_question_failed', 'Rules Assistant could not answer a question', undefined, {
+      model: MODEL,
+      seconds: ((Date.now() - startedAt) / 1000).toFixed(1),
+      status: error instanceof Anthropic.APIError ? error.status : undefined,
+      error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+    });
     if (error instanceof Anthropic.RateLimitError) {
       return json(429, { error: 'The assistant is busy. Try again in a minute.' });
     }
