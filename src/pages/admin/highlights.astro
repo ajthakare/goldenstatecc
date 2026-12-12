@@ -187,11 +187,21 @@ if (!canAccessHighlights) {
             </div>
           </div>
 
-          <div class="hl-field hl-check-wrap">
-            <label class="hl-check-row">
-              <input type="checkbox" id="no_ground_audio" />
-              Remove ground audio (music only)
-            </label>
+          <div class="hl-row-2">
+            <div class="hl-field">
+              <label for="framing">Video Framing</label>
+              <select id="framing">
+                <option value="standard" selected>Standard — Full Frame (Default)</option>
+                <option value="pitch">Pitch Zoom (AI — Closer Pitch &amp; Players)</option>
+              </select>
+              <div class="hl-hint">Pitch Zoom locks onto the pitch &amp; players once per match (falls back to Standard if already close).</div>
+            </div>
+            <div class="hl-field hl-check-wrap" style="display:flex;align-items:center;padding-top:22px;">
+              <label class="hl-check-row">
+                <input type="checkbox" id="no_ground_audio" />
+                Remove ground audio (music only)
+              </label>
+            </div>
           </div>
 
           <button type="submit" class="hl-btn-primary" id="submit-btn">Generate 9:16 Highlights Reel</button>
@@ -1584,6 +1594,7 @@ if (!canAccessHighlights) {
         mode: modeVal === 'neutral' ? 'both' : modeVal,
         neutral: modeVal === 'neutral',
         music: ($('music') as HTMLSelectElement).value,
+        framing: ($('framing') as HTMLSelectElement).value,
         no_ground_audio: ($('no_ground_audio') as HTMLInputElement).checked,
         player: ($('player') as HTMLInputElement).value.trim(),
         innings: ($('innings') as HTMLSelectElement).value,

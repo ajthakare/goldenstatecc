@@ -988,4 +988,44 @@ describe('highlights-jobs handler security & behavior', () => {
     });
     expect(alreadyDone.statusCode).toBe(409);
   });
+
+  it('validates optional framing (standard default, pitch opt-in) and forwards pitch to workflow_dispatch', async () => {
+    let dispatchedInputs: Record<string, string> = {};
+    globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/runs?per_page=10')) {
+        return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+      }
+      if (u.includes('/dispatches')) {
+        dispatchedInputs = JSON.parse(String(init?.body || '{}')).inputs;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as any;
+
+    const badFraming = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('admin', 'sm-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({ youtube_url: 'https://youtu.be/abc123', framing: 'zoom-extreme' }),
+    });
+    expect(badFraming.statusCode).toBe(400);
+
+    const stdRes = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('admin', 'sm-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({ youtube_url: 'https://youtu.be/abc123', framing: 'standard' }),
+    });
+    expect(stdRes.statusCode).toBe(201);
+    expect(dispatchedInputs.framing).toBeUndefined();
+
+    const pitchRes = await callHandler({
+      httpMethod: 'POST',
+      headers: { authorization: bearerFor('admin', 'sm-1'), 'content-type': 'application/json' },
+      body: JSON.stringify({ youtube_url: 'https://youtu.be/abc123', framing: 'pitch' }),
+    });
+    expect(pitchRes.statusCode).toBe(201);
+    expect(dispatchedInputs.framing).toBe('pitch');
+    expect(mockAuditLogs[0]?.details?.framing).toBe('standard');
+    expect(mockAuditLogs[1]?.details?.framing).toBe('pitch');
+  });
 });

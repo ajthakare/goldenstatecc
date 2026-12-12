@@ -46,6 +46,7 @@ const ALLOWED_NCCA_HOSTS = new Set([
 const ALLOWED_MUSIC = new Set(['default_hype_beat.wav', 'none']);
 const ALLOWED_MODES = new Set(['gscc-only', 'both']);
 const ALLOWED_INNINGS = new Set(['', '1', '2']);
+const ALLOWED_FRAMING = new Set(['standard', 'pitch']);
 const PLAYER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .'\-]{0,59}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -1086,6 +1087,11 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     return jsonResponse(400, { error: 'Invalid innings filter (must be empty, 1, or 2).' });
   }
 
+  const rawFraming = String(body.framing ?? 'standard').trim() || 'standard';
+  if (!ALLOWED_FRAMING.has(rawFraming)) {
+    return jsonResponse(400, { error: 'Invalid video framing (must be standard or pitch).' });
+  }
+
   const scorecardCheck = validateScorecardUpload(body.scorecard_b64, body.scorecard_name);
   if (!scorecardCheck.ok) {
     return jsonResponse(400, { error: scorecardCheck.error });
@@ -1213,6 +1219,9 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
   if (ytPart2Value) {
     inputs.youtube_url_part2 = ytPart2Value;
   }
+  if (rawFraming === 'pitch') {
+    inputs.framing = 'pitch';
+  }
   if (scorecardGzB64) {
     inputs.scorecard_gz_b64 = scorecardGzB64;
     inputs.scorecard_ext = scorecardExt;
@@ -1242,7 +1251,7 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     await addAuditLog(
       actor,
       'highlights_render_dispatch',
-      `Dispatched highlights render #${jobId} (${rawMode}${playerCheck.value ? `, player: ${playerCheck.value}` : ''}${scorecardTransfer !== 'none' ? `, scorecard: .${scorecardExt}` : ''}${ytPart2Value ? ', 2-part stream' : ''})`,
+      `Dispatched highlights render #${jobId} (${rawMode}${rawFraming === 'pitch' ? ', framing: pitch' : ''}${playerCheck.value ? `, player: ${playerCheck.value}` : ''}${scorecardTransfer !== 'none' ? `, scorecard: .${scorecardExt}` : ''}${ytPart2Value ? ', 2-part stream' : ''})`,
       jobId,
       {
         job_id: jobId,
@@ -1253,6 +1262,7 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
         scorecard_ext: scorecardExt || undefined,
         scorecard_transfer: scorecardTransfer,
         mode: rawMode,
+        framing: rawFraming,
         neutral: Boolean(body.neutral),
         music: musicCheck.value,
         player: playerCheck.value || undefined,
