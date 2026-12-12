@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { getStore } from '@netlify/blobs';
 import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
+import type { Fixture, Player, Season } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { getHighlightsAccess } from './_admin-auth';
 
@@ -18,6 +19,8 @@ const SCORECARD_BLOB_STORE = 'highlights-uploads';
 const SCORECARD_URL_TTL_MS = 60 * 60_000; // 60 min (covers queue wait + 45-min runner timeout)
 const SCORECARD_MAX_DOWNLOADS = 3;
 const RUNS_CACHE_TTL_MS = 15_000; // 15s shared runs snapshot cache (bypassed on ?fresh=1)
+const FIXTURES_CACHE_TTL_MS = 60_000; // 60s cache for recent club fixtures dropdown
+const MAX_RECENT_FIXTURES = 15;
 const COMPLETED_ARTIFACTS_TTL_MS = 10 * 60_000; // 10 min cache for completed-run artifacts
 const COMPLETED_JOBS_TTL_MS = 60 * 60_000; // 1 hr cache for immutable completed-run jobs/steps
 const ARTIFACT_RETENTION_CUTOFF_MS = 4 * 24 * 60 * 60 * 1000; // artifacts expire in 3 days
@@ -43,6 +46,7 @@ const ALLOWED_NCCA_HOSTS = new Set([
 const ALLOWED_MUSIC = new Set(['default_hype_beat.wav', 'none']);
 const ALLOWED_MODES = new Set(['gscc-only', 'both']);
 const ALLOWED_INNINGS = new Set(['', '1', '2']);
+const ALLOWED_FRAMING = new Set(['standard', 'pitch']);
 const PLAYER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .'\-]{0,59}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -88,7 +92,21 @@ interface CachedCompletedArtifacts {
   artifacts: ArtifactSummary[];
 }
 
+export interface RecentHighlightsFixture {
+  id: string;
+  date: string;
+  team: string;
+  opponent: string;
+  division: string;
+  seasonName: string;
+  result: string;
+  youtubeUrl: string;
+  scorecardUrl: string;
+  potmName: string;
+}
+
 let runsCache: CachedRunsPayload | null = null;
+let fixturesCache: { at: number; fixtures: RecentHighlightsFixture[] } | null = null;
 const completedArtifactsCache = new Map<string, CachedCompletedArtifacts>();
 const completedJobsCache = new Map<string, CachedCompletedJob>();
 const recentDispatches: Array<{ at: number; jobId: string }> = [];
@@ -112,6 +130,7 @@ function pruneRecentDispatches(now: number) {
 /** Tests only: clear all in-memory caches and recent dispatch tracking. */
 export function _resetRunsCache(): void {
   runsCache = null;
+  fixturesCache = null;
   completedArtifactsCache.clear();
   completedJobsCache.clear();
   recentDispatches.length = 0;
@@ -566,10 +585,115 @@ async function verifyArtifactBelongsToWorkflow(
   return belongs ? { status: 'ok', name: String(art.name || 'artifact'), runId } : { status: 'forbidden' };
 }
 
+export function buildRecentHighlightsFixtures(
+  seasonsWithFixtures: Array<{ season: Pick<Season, 'name' | 'startDate' | 'isActive'>; fixtures: Fixture[] }>,
+  players: Array<Pick<Player, 'id' | 'firstName' | 'lastName'>>,
+  cutoffDateIso: string,
+  limit = MAX_RECENT_FIXTURES
+): RecentHighlightsFixture[] {
+  const playerNames = new Map<string, string>();
+  for (const p of players) {
+    const nm = [p.firstName, p.lastName].map((s) => (s || '').trim()).filter(Boolean).join(' ');
+    if (p.id && nm) playerNames.set(p.id, nm);
+  }
+
+  const rows: Array<RecentHighlightsFixture & { sortKey: string }> = [];
+  for (const { season, fixtures } of seasonsWithFixtures) {
+    for (const f of fixtures || []) {
+      const yt = validateYouTubeUrl(f.youtubeVideoUrl);
+      if (!yt.ok) continue;
+      const date = String(f.date || '').slice(0, 10);
+      if (!date || date > cutoffDateIso) continue;
+
+      const sc = validateNccaUrl(f.scoringAppUrl);
+      const scorecardUrl = sc.ok ? sc.value : '';
+      const potmName = f.playerOfMatch ? playerNames.get(f.playerOfMatch) || '' : '';
+
+      rows.push({
+        id: String(f.id || ''),
+        date,
+        team: String(f.team || ''),
+        opponent: String(f.opponent || ''),
+        division: String(f.division || ''),
+        seasonName: String(season.name || ''),
+        result: String(f.result || ''),
+        youtubeUrl: yt.value,
+        scorecardUrl,
+        potmName,
+        sortKey: `${date}T${String(f.time || '')}`,
+      });
+    }
+  }
+
+  rows.sort((a, b) => b.sortKey.localeCompare(a.sortKey) || a.team.localeCompare(b.team));
+  const seenUrls = new Set<string>();
+  const out: RecentHighlightsFixture[] = [];
+  for (const { sortKey: _sortKey, ...item } of rows) {
+    if (seenUrls.has(item.youtubeUrl)) continue;
+    seenUrls.add(item.youtubeUrl);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+async function loadRecentHighlightsFixtures(): Promise<RecentHighlightsFixture[]> {
+  const now = Date.now();
+  if (fixturesCache && now - fixturesCache.at < FIXTURES_CACHE_TTL_MS) {
+    return fixturesCache.fixtures;
+  }
+
+  const readBlob = async <T>(storeName: string, key: string): Promise<T | null> => {
+    const store = getStore({
+      name: storeName,
+      siteID: process.env.SITE_ID || '',
+      token: process.env.NETLIFY_AUTH_TOKEN || '',
+    });
+    return (await store.get(key, { type: 'json' })) as T | null;
+  };
+
+  const [seasonsRaw, playersRaw] = await Promise.all([
+    readBlob<Season[]>('seasons', 'seasons-list').catch(() => null),
+    readBlob<Player[]>('players', 'players-all').catch(() => null),
+  ]);
+
+  const seasons = Array.isArray(seasonsRaw) ? seasonsRaw : [];
+  // Prioritize active + newest seasons (limit to 3 most recent seasons to keep Blobs reads minimal)
+  const targetSeasons = [...seasons]
+    .sort((a, b) => Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)) || String(b.startDate || '').localeCompare(String(a.startDate || '')))
+    .slice(0, 3);
+
+  const fixtureLists = await Promise.all(
+    targetSeasons.map((s) => readBlob<Fixture[]>('fixtures', `fixtures-${s.id}`).catch(() => null))
+  );
+
+  // Allow up to +1 day ahead to accommodate UTC vs Pacific matchday livestreams
+  const cutoffDateIso = new Date(now + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const fixtures = buildRecentHighlightsFixtures(
+    targetSeasons.map((season, i) => ({ season, fixtures: Array.isArray(fixtureLists[i]) ? fixtureLists[i]! : [] })),
+    Array.isArray(playersRaw) ? playersRaw : [],
+    cutoffDateIso
+  );
+
+  fixturesCache = { at: now, fixtures };
+  return fixtures;
+}
+
 async function handleGet(event: HandlerEvent) {
   const { token, repo, workflow, ref } = getConfig();
   const actionsUrl = `https://github.com/${repo}/actions/workflows/${workflow}`;
   const query = event.queryStringParameters || {};
+
+  // 0. Recent GSCC fixtures with YouTube links for 1-click Quick Fill (independent of GitHub token)
+  if (query.fixtures === '1') {
+    try {
+      const fixtures = await loadRecentHighlightsFixtures();
+      return jsonResponse(200, { fixtures });
+    } catch (err) {
+      console.error('highlights-jobs: recent fixtures load error:', err);
+      return jsonResponse(200, { fixtures: [] });
+    }
+  }
 
   if (!token) {
     return jsonResponse(200, {
@@ -883,8 +1007,66 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     return jsonResponse(400, { error: 'Invalid JSON request body.' });
   }
 
+  if (body.action === 'cancel') {
+    const rawRunId = String(body.run_id ?? '').trim();
+    if (!/^\d+$/.test(rawRunId)) {
+      return jsonResponse(400, { error: 'A numeric run_id is required to cancel a render.' });
+    }
+    const runId = Number(rawRunId);
+    try {
+      const belongs = await verifyRunBelongsToWorkflow(repo, workflow, token, runId);
+      if (!belongs) {
+        return jsonResponse(404, { error: 'Render run not found.' });
+      }
+      const res = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}/cancel`, {
+        method: 'POST',
+        headers: ghHeaders(token),
+      });
+      if (res.status === 202 || res.ok) {
+        runsCache = null;
+        const cancelJobId = String(body.job_id ?? '').trim();
+        if (cancelJobId) {
+          for (let i = recentDispatches.length - 1; i >= 0; i--) {
+            if (recentDispatches[i].jobId === cancelJobId) recentDispatches.splice(i, 1);
+          }
+        }
+        await addAuditLog(
+          actor,
+          'highlights_render_cancel',
+          `Cancelled highlights render run #${runId}`,
+          String(runId),
+          { run_id: runId }
+        );
+        return jsonResponse(200, { ok: true, cancelled_run_id: runId });
+      }
+      if (res.status === 409) {
+        runsCache = null;
+        return jsonResponse(409, { error: 'This render has already completed and cannot be cancelled.' });
+      }
+      const txt = await res.text().catch(() => '');
+      console.error(`highlights-jobs: cancel run failed (${res.status}):`, txt.slice(0, 300));
+      return jsonResponse(502, { error: `Could not cancel render (GitHub HTTP ${res.status}).` });
+    } catch (err) {
+      console.error('highlights-jobs: cancel error:', err);
+      return jsonResponse(500, { error: 'Could not reach GitHub Actions to cancel render.' });
+    }
+  }
+
   const ytCheck = validateYouTubeUrl(body.youtube_url);
   if (!ytCheck.ok) return jsonResponse(400, { error: ytCheck.error });
+
+  const rawYtPart2 = String(body.youtube_url_part2 ?? '').trim();
+  let ytPart2Value = '';
+  if (rawYtPart2) {
+    const yt2Check = validateYouTubeUrl(rawYtPart2);
+    if (!yt2Check.ok) {
+      return jsonResponse(400, { error: `Part 2 ${yt2Check.error}` });
+    }
+    if (yt2Check.value === ytCheck.value) {
+      return jsonResponse(400, { error: 'Part 2 YouTube URL must be different from Part 1.' });
+    }
+    ytPart2Value = yt2Check.value;
+  }
 
   const nccaCheck = validateNccaUrl(body.ncca_url);
   if (!nccaCheck.ok) return jsonResponse(400, { error: nccaCheck.error });
@@ -903,6 +1085,11 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
   const rawInnings = String(body.innings ?? '').trim();
   if (!ALLOWED_INNINGS.has(rawInnings)) {
     return jsonResponse(400, { error: 'Invalid innings filter (must be empty, 1, or 2).' });
+  }
+
+  const rawFraming = String(body.framing ?? 'standard').trim() || 'standard';
+  if (!ALLOWED_FRAMING.has(rawFraming)) {
+    return jsonResponse(400, { error: 'Invalid video framing (must be standard or pitch).' });
   }
 
   const scorecardCheck = validateScorecardUpload(body.scorecard_b64, body.scorecard_name);
@@ -1029,6 +1216,12 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     innings: rawInnings,
     requested_by: requesterName,
   };
+  if (ytPart2Value) {
+    inputs.youtube_url_part2 = ytPart2Value;
+  }
+  if (rawFraming === 'pitch') {
+    inputs.framing = 'pitch';
+  }
   if (scorecardGzB64) {
     inputs.scorecard_gz_b64 = scorecardGzB64;
     inputs.scorecard_ext = scorecardExt;
@@ -1058,16 +1251,18 @@ async function handlePost(event: HandlerEvent, requesterName: string, actor: str
     await addAuditLog(
       actor,
       'highlights_render_dispatch',
-      `Dispatched highlights render #${jobId} (${rawMode}${playerCheck.value ? `, player: ${playerCheck.value}` : ''}${scorecardTransfer !== 'none' ? `, scorecard: .${scorecardExt}` : ''})`,
+      `Dispatched highlights render #${jobId} (${rawMode}${rawFraming === 'pitch' ? ', framing: pitch' : ''}${playerCheck.value ? `, player: ${playerCheck.value}` : ''}${scorecardTransfer !== 'none' ? `, scorecard: .${scorecardExt}` : ''}${ytPart2Value ? ', 2-part stream' : ''})`,
       jobId,
       {
         job_id: jobId,
         youtube_url: ytCheck.value,
+        youtube_url_part2: ytPart2Value || undefined,
         ncca_url: nccaCheck.value || undefined,
         has_scorecard: scorecardTransfer !== 'none',
         scorecard_ext: scorecardExt || undefined,
         scorecard_transfer: scorecardTransfer,
         mode: rawMode,
+        framing: rawFraming,
         neutral: Boolean(body.neutral),
         music: musicCheck.value,
         player: playerCheck.value || undefined,
