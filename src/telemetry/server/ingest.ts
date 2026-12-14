@@ -17,7 +17,8 @@ import {
 import type { ClientBatch, ClientInfo, PropValue, TelemetryEvent } from '../envelope';
 
 export const MAX_EVENTS_PER_BATCH = 50;
-export const MAX_BODY_BYTES = 32 * 1024;
+/** 50 events are about 15 KB */
+export const MAX_BODY_BYTES = 16 * 1024;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 

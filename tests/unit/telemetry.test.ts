@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from 'fs';
 import { join } from 'path';
 import { createSession } from '../../src/middleware/auth';
 import { CLIENT_EVENTS, ROUTE_TARGETS, TRACKED_CONTROLS } from '../../src/telemetry/catalog';
-import { clientInfo, isBot, parseClientHeader } from '../../src/telemetry/server/client-info';
+import { clientInfo, isBot, isSameSite, parseClientHeader } from '../../src/telemetry/server/client-info';
 import { clubDay, keepBatch, telemetryEnabled } from '../../src/telemetry/server/config';
 import { buildEvents, parseBatch, MAX_EVENTS_PER_BATCH } from '../../src/telemetry/server/ingest';
 import { rawKey, toNdjson, type TelemetrySink } from '../../src/telemetry/server/sink';
@@ -91,6 +91,14 @@ describe('client detection', () => {
 
   it('treats a Bearer request without the header as the native app', () => {
     expect(clientInfo({ authorization: 'Bearer x', 'user-agent': IPHONE }).channel).toBe('ios');
+  });
+
+  it('knows a request from a page on this site, on any of its hosts', () => {
+    expect(isSameSite('https://goldenstatecc.org', 'https://goldenstatecc.org/.netlify/functions/telemetry-ingest')).toBe(true);
+    expect(isSameSite('https://admin.goldenstatecc.org/admin/players', 'https://admin.goldenstatecc.org/.netlify/functions/x')).toBe(true);
+    expect(isSameSite('https://evil.example', 'https://goldenstatecc.org/.netlify/functions/x')).toBe(false);
+    expect(isSameSite(undefined, 'https://goldenstatecc.org/')).toBe(false);
+    expect(isSameSite('null', 'https://goldenstatecc.org/')).toBe(false);
   });
 
   it('spots bots and link previews', () => {
@@ -207,7 +215,7 @@ describe('telemetry-ingest endpoint', () => {
   const post = (body: unknown, headers: Record<string, string> = {}) =>
     new Request('https://goldenstatecc.org/.netlify/functions/telemetry-ingest', {
       method: 'POST',
-      headers: { 'user-agent': IPHONE, ...headers },
+      headers: { 'user-agent': IPHONE, origin: 'https://goldenstatecc.org', ...headers },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     });
 
@@ -232,6 +240,39 @@ describe('telemetry-ingest endpoint', () => {
     process.env.TELEMETRY_ENABLED = 'false';
     expect((await ingest(post(good), s, NOW)).status).toBe(204);
     expect(writes).toHaveLength(0);
+  });
+
+  it('only stores browser batches sent from a page on this site', async () => {
+    delete process.env.NETLIFY_DEV;
+    const { s, writes } = sink();
+    const good = batch([{ event: 'page.viewed', ts: NOW.getTime() }]);
+    expect((await ingest(post(good, { origin: 'https://evil.example' }), s, NOW)).status).toBe(204);
+    const noOrigin = new Request('https://goldenstatecc.org/.netlify/functions/telemetry-ingest', {
+      method: 'POST', headers: { 'user-agent': IPHONE }, body: JSON.stringify(good),
+    });
+    expect((await ingest(noOrigin, s, NOW)).status).toBe(204);
+    expect(writes).toHaveLength(0);
+    // A Referer on this site is enough when Origin is missing
+    const withReferer = new Request('https://goldenstatecc.org/.netlify/functions/telemetry-ingest', {
+      method: 'POST', headers: { 'user-agent': IPHONE, referer: 'https://goldenstatecc.org/feed' }, body: JSON.stringify(good),
+    });
+    await ingest(withReferer, s, NOW);
+    expect(writes).toHaveLength(1);
+  });
+
+  it('lets the native app through without an Origin, but only with a well-formed client header', async () => {
+    delete process.env.NETLIFY_DEV;
+    const { s, writes } = sink();
+    const good = batch([{ event: 'page.viewed', ts: NOW.getTime() }]);
+    const app = (client: string, ua = 'okhttp/4.12.0') => new Request('https://goldenstatecc.org/.netlify/functions/telemetry-ingest', {
+      method: 'POST', headers: { 'user-agent': ua, 'x-gscc-client': client }, body: JSON.stringify(good),
+    });
+    await ingest(app('android/2.0.0'), s, NOW);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].events[0].client).toMatchObject({ channel: 'android', appVersion: '2.0.0' });
+    // A made-up header no longer skips the bot and origin checks
+    await ingest(app('anything', 'python-requests/2.31'), s, NOW);
+    expect(writes).toHaveLength(1);
   });
 
   it('still answers 204 when storage fails', async () => {

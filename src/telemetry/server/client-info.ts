@@ -42,6 +42,20 @@ export function formFromUserAgent(ua = ''): Form {
   return 'desktop';
 }
 
+/**
+ * Was the request sent by a page on this site? Compares the Origin (or
+ * Referer) host with the host the request came in on, so it works on the
+ * main site, admin.goldenstatecc.org, deploy previews and localhost alike.
+ */
+export function isSameSite(source: string | undefined, requestUrl: string): boolean {
+  if (!source) return false;
+  try {
+    return new URL(source).host === new URL(requestUrl).host;
+  } catch {
+    return false;
+  }
+}
+
 /** `ios/1.4.2` → { channel: 'ios', appVersion: '1.4.2' } */
 export function parseClientHeader(value: string | undefined): { channel: Channel; appVersion?: string } | null {
   const match = value?.trim().match(/^(ios|android)(?:\/([0-9A-Za-z.\-+]{1,20}))?$/i);

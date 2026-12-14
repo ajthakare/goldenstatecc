@@ -65,3 +65,16 @@ Never record typed text, phone numbers, emails or passwords.
 - `TELEMETRY_SAMPLE=0.5`: keep that share of analytics batches
 - `TELEMETRY_DEV=true`: record under `netlify dev`. Off by default because a
   plain `netlify dev` writes to production Blobs; the sandbox script sets it.
+
+## If the endpoint is abused
+
+`telemetry-ingest` is public. Guards: browsers must come from a page on this
+site (Origin/Referer), the app must send a well-formed `X-GSCC-Client`, bots are
+dropped, bodies are capped at 16 KB / 50 events. There is no per-client rate
+limit. If the `analytics` store suddenly grows (Netlify → Blobs) or function
+calls jump:
+
+1. Set `TELEMETRY_SAMPLE=0` (stops storing analytics, keeps the endpoint
+   answering) or `TELEMETRY_ENABLED=false` in Netlify env vars. No deploy needed.
+2. Delete the flooded `raw/<day>/` blobs; nothing else is derived from them
+   until the nightly rollup runs.
