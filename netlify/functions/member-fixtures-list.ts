@@ -6,6 +6,7 @@ import type { Fixture, FixtureAvailability, CoreRosterAssignment, Player } from 
 import { parseLocalDate, getPacificToday } from './_utils';
 import { readJSON, todayString } from './_profile-stats';
 import { loadSeasonsInPlay } from './_seasons';
+import { derbyOpponent, oneCopyPerDerby } from '../../src/utils/derby';
 
 /**
  * List upcoming fixtures for authenticated member (next 7 days only)
@@ -63,6 +64,9 @@ export const handler: Handler = async (
 
     const allFixtures = seasonData.flatMap((d) => d.fixtures);
 
+    // GSCC Derby: the opponent is one of the fixture season's own teams
+    const seasonTeams = new Map(seasons.map((s) => [s.id, (s.teams || []).map((t) => t.teamName)]));
+
     if (allFixtures.length === 0) {
       return {
         statusCode: 200,
@@ -73,7 +77,7 @@ export const handler: Handler = async (
 
     // Filter fixtures (all teams): within next 7 days. Voting opened early by an
     // admin only extends the window for the player's own teams.
-    const upcomingFixtures = allFixtures.filter(fixture => {
+    const inWindow = allFixtures.filter(fixture => {
       const fixtureDate = parseLocalDate(fixture.date);
       fixtureDate.setHours(0, 0, 0, 0);
 
@@ -83,6 +87,12 @@ export const handler: Handler = async (
           (fixture.availabilityOpen === true && isOwn(fixture)))
       );
     });
+
+    // A GSCC Derby is stored once per team: list it once, as the player's own
+    // team's copy (the one they vote on), else the home team's
+    const upcomingFixtures = oneCopyPerDerby(inWindow, (a, b) =>
+      isOwn(a) !== isOwn(b) ? (isOwn(b) ? b : a) : b.isHomeTeam && !a.isHomeTeam ? b : a
+    );
 
     // Player's own (votable) fixtures first, then by date
     upcomingFixtures.sort((a, b) =>
@@ -148,6 +158,7 @@ export const handler: Handler = async (
           division: fixture.division,
           groundAddress: fixture.groundAddress,
           isHomeTeam: fixture.isHomeTeam,
+          derbyTeam: derbyOpponent(fixture, seasonTeams.get(fixture.seasonId) || []),
           seasonName: fixture.seasonName,
           availabilityOpen: fixture.availabilityOpen ?? false,
           myAvailability,

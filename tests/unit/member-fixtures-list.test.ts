@@ -128,3 +128,28 @@ describe('member-fixtures-list', () => {
     expect((await list()).map((f) => [f.id, f.canVote])).toEqual([['last', true], ['first', true]]);
   });
 });
+
+describe('member-fixtures-list: GSCC Derby', () => {
+  const derby = (id: string, team: string, opponent: string, isHomeTeam: boolean) => ({
+    ...fixture(id, team, day(2)), gameNumber: '153', opponent, isHomeTeam,
+  });
+
+  beforeEach(() => {
+    blobs.seasons = { 'active-season': { id: 's1', teams: [{ teamName: 'GSCC ThunderCats' }, { teamName: 'GSCC Bears' }] } };
+    blobs.fixtures = {
+      'fixtures-s1': [derby('cats', 'GSCC ThunderCats', 'GSCC Bears', true), derby('bears', 'GSCC Bears', 'GSCC ThunderCats', false)],
+    };
+  });
+
+  it("lists the game once, as the player's own team's copy, flagged as a derby", async () => {
+    blobs['core-roster'] = { 'core-roster-s1': roster('GSCC Bears') };
+    const result = (await list()) as any[];
+    expect(result.map((f) => [f.id, f.canVote, f.derbyTeam])).toEqual([['bears', true, 'GSCC ThunderCats']]);
+  });
+
+  it("shows other players the home team's copy, view-only", async () => {
+    blobs['core-roster'] = { 'core-roster-s1': roster('GSCC Tigers') };
+    const result = (await list()) as any[];
+    expect(result.map((f) => [f.id, f.canVote, f.derbyTeam])).toEqual([['cats', false, 'GSCC Bears']]);
+  });
+});

@@ -8,6 +8,7 @@
  *  - buildFeed(): results (with Player of the Match), match videos, upcoming fixtures and
  *    umpiring duties, stored player events and social posts -> one list, newest first
  */
+import { oneCopyPerDerby } from './derby';
 import { BADGE_RULES, deriveBadges } from './badges';
 import type { SeasonInput } from './badges';
 import type { Fixture, Player } from '../types/player';
@@ -277,6 +278,11 @@ export function buildFeed({ fixtures, players, events, social, todayStr, playerI
   // POTM count per player per season, in date order, for "3rd this season"
   const sortedFixtures = [...fixtures].sort((a, b) => dateOnly(a.date).localeCompare(dateOnly(b.date)));
   const potmSoFar = new Map<string, number>();
+  // A GSCC Derby is stored once per team: one result post, told by the winner
+  // (else the home team), and one "Coming up" item, the home team's
+  const resultCopies = new Set(oneCopyPerDerby(sortedFixtures, (a, b) =>
+    b.result === 'win' && a.result !== 'win' ? b : a.result === 'win' ? a : b.isHomeTeam && !a.isHomeTeam ? b : a
+  ));
 
   for (const f of sortedFixtures) {
     const date = dateOnly(f.date);
@@ -286,7 +292,7 @@ export function buildFeed({ fixtures, players, events, social, todayStr, playerI
       potmNumber = (potmSoFar.get(key) || 0) + 1;
       potmSoFar.set(key, potmNumber);
     }
-    if (!f.result || !inWindow(date)) continue;
+    if (!f.result || !inWindow(date) || !resultCopies.has(f)) continue;
     if (playerId && !(potmNumber > 0 && f.playerOfMatch === playerId)) continue;
 
     // The result first, then who was Player of the Match — one card
@@ -384,7 +390,7 @@ export function buildFeed({ fixtures, players, events, social, todayStr, playerI
 
   if (playerId) return { upcoming: [], items: applyHidden(items).slice(0, PLAYER_ACTIVITY_LIMIT) };
 
-  const upcomingMatches: FeedItem[] = sortedFixtures
+  const upcomingMatches: FeedItem[] = oneCopyPerDerby(sortedFixtures)
     .filter((f) => !f.result && dateOnly(f.date) >= todayStr && dateOnly(f.date) <= until)
     .map((f) => ({
       id: `upcoming-${f.id}`,

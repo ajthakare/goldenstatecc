@@ -1,0 +1,39 @@
+---
+/**
+ * GSCC Derby header for a fixture card: a dark ribbon with a bolt and trophy,
+ * then both club teams face to face around a gold VS, marked HOME and AWAY.
+ * Used on /fixtures when a fixture's opponent is one of our own teams
+ * (src/utils/derby.ts). The card around it takes the `fixture-card--derby`
+ * class for the gold fill; `pad` is that card's padding so the ribbon can
+ * reach its edges.
+ */
+import Icon from './Icon.astro';
+import { teamPillStyle } from '../utils/teamColors';
+
+interface Props {
+    homeTeam: string;
+    awayTeam: string;
+    /** The card's padding in rem (p-5 = 1.25, p-6 = 1.5) */
+    pad?: number;
+    seasonName?: string;
+}
+
+const { homeTeam, awayTeam, pad = 1.5, seasonName } = Astro.props;
+const short = (t: string) => t.replace(/^GSCC\s+/i, '');
+---
+<div class="derby-ribbon" style={`margin:-${pad}rem -${pad}rem 1rem;padding:0.5rem ${pad}rem;`}>
+    <span class="derby-ribbon__title"><Icon name="zap" size={15} strokeWidth={2.25} /> GSCC Derby</span>
+    <Icon name="trophy" size={16} aria-label="Club derby" />
+</div>
+<div class="derby-faceoff">
+    <div class="derby-side">
+        <span class="derby-pill" style={teamPillStyle(homeTeam)}>{short(homeTeam)}</span>
+        <span class="derby-tag derby-tag--home">Home</span>
+    </div>
+    <div class="derby-vs" aria-label="versus">VS</div>
+    <div class="derby-side">
+        <span class="derby-pill" style={teamPillStyle(awayTeam)}>{short(awayTeam)}</span>
+        <span class="derby-tag derby-tag--away">Away</span>
+    </div>
+</div>
+{seasonName && <div class="mt-2 text-center text-xs font-medium derby-muted">{seasonName}</div>}

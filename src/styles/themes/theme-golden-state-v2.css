@@ -291,6 +291,86 @@
     .fixture-card[data-is-past="true"] { opacity: 0.72; }
     .fixture-card[data-is-past="true"]:hover { opacity: 1; }
 
+    /* GSCC Derby: two of our teams play each other (DerbyFaceOff.astro, src/utils/derby.ts) */
+    .fixture-card.fixture-card--derby {
+        background: #FBF4DC !important;
+        border: 2px solid var(--color-gold-500) !important;
+        overflow: hidden;
+    }
+    .fixture-card--derby .derby-venue { background: var(--color-surface) !important; border-color: #E7D48E !important; }
+    .fixture-card--derby .derby-footer { border-top-color: #E7D48E !important; }
+    .fixture-card--derby .derby-muted,
+    .fixture-card--derby .derby-footer { color: #7A5E12 !important; }
+    .derby-ribbon {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: var(--color-ink);
+        color: var(--color-gold-500);
+        border-bottom: 2px solid var(--color-gold-500);
+    }
+    .derby-ribbon__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-size: 0.75rem;
+        font-weight: 800;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+    }
+    .derby-faceoff {
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 0.75rem;
+    }
+    .derby-side { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+    .derby-pill {
+        padding: 0.4rem 0.9rem;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.95rem;
+        white-space: nowrap;
+    }
+    .derby-tag {
+        margin-top: 0.35rem;
+        font-size: 0.68rem;
+        font-weight: 800;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+    }
+    .derby-tag--home { color: #1B6B3A; }
+    .derby-tag--away { color: #7A5E12; }
+    .derby-vs {
+        flex-shrink: 0;
+        width: 2.4rem;
+        height: 2.4rem;
+        border-radius: 50%;
+        background: var(--color-gold-500);
+        color: var(--color-ink);
+        font-size: 0.75rem;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid #fff;
+        outline: 1.5px solid var(--color-gold-600);
+    }
+    .derby-tag-inline {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+        background: var(--color-ink);
+        color: var(--color-gold-500);
+        font-size: 0.65rem;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        vertical-align: middle;
+    }
+
     /* Team filter buttons — quiet by default, brand fill when active */
     .filter-btn {
         background: var(--color-surface) !important;
