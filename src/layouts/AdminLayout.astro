@@ -856,6 +856,18 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
       }
 
       requestAnimationFrame(applyAdminPWALayout);
+      // On a cold start iOS can report the bars before it adds the status-bar
+      // area, so the first measurement is short and the content (and the
+      // "Get the app" banner) sits under the top bar. Measure again whenever
+      // either bar changes size.
+      if ('ResizeObserver' in window) {
+        const barObserver = new ResizeObserver(() => applyAdminPWALayout());
+        ['admin-pwa-topbar', 'admin-pwa-bottom-nav'].forEach((id) => {
+          const bar = document.getElementById(id);
+          if (bar) barObserver.observe(bar);
+        });
+      }
+      window.addEventListener('pageshow', () => applyAdminPWALayout());
     </script>
 
     <style is:global>
