@@ -7,7 +7,9 @@ import PageHeader from '../components/PageHeader.astro';
 import Icon from '../components/Icon.astro';
 import UmpiringDutyCard from '../components/UmpiringDutyCard.astro';
 import ScheduleTable from '../components/ScheduleTable.astro';
+import DerbyFaceOff from '../components/DerbyFaceOff.astro';
 import { teamPillStyle } from '../utils/teamColors';
+import { derbyOpponent } from '../utils/derby';
 import { weekStart, weekendOf } from '../utils/feed';
 import { validateAdminSession, isMember } from '../middleware/auth';
 import { todayString } from '../../netlify/functions/_profile-stats';
@@ -54,6 +56,8 @@ interface Fixture {
     seasonName: string;
     opponent: string;
     isHome: boolean;
+    /** GSCC Derby: the opponent is our own team (its season name), else null */
+    derbyTeam: string | null;
     monthYear: string;
     sortDate: Date;
     result?: 'win' | 'loss' | 'tie' | 'abandoned' | 'forfeit';
@@ -130,6 +134,7 @@ const fixtures: Fixture[] = fixturesData
             seasonName: fixture.seasonName,
             opponent,
             isHome,
+            derbyTeam: derbyOpponent({ team: ourTeam, opponent }, OUR_TEAMS),
             monthYear,
             sortDate,
             result: fixture.result,
@@ -248,6 +253,19 @@ function withHeadings(items: ScheduleItem[]): Array<{ item: ScheduleItem; headin
     });
 }
 
+// A derby result names the winner: the stored result is from the listed team's side
+function derbyResultText(f: Fixture): string {
+    const short = (t: string) => t.replace(/^GSCC\s+/i, '');
+    switch (f.result) {
+        case 'win': return `${short(f.ourTeam)} won`;
+        case 'loss': return `${short(f.derbyTeam || f.opponent)} won`;
+        case 'tie': return 'Tied';
+        case 'abandoned': return 'Abandoned';
+        case 'forfeit': return 'Forfeit';
+        default: return 'Result TBD';
+    }
+}
+
 // Get result badge styling
 function getResultBadge(result: string): { text: string; color: string } {
     switch (result) {
@@ -313,24 +331,32 @@ function getResultBadge(result: string): { text: string; color: string } {
                 </div>
                 <div class={`grid gap-6 ${weekendCount === 1 ? 'md:grid-cols-1' : weekendCount === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
                     {upcomingWeekendMatches.map(match => (
-                        <div class="fixture-card p-5" data-team={match.ourTeam}>
-                            <div class="flex items-center justify-between gap-2 mb-3">
-                                <div>
-                                    <span class="badge badge-neutral badge-team">{match.ourTeam}</span>
-                                    {showSeason && <div class="mt-1.5 pl-1 text-xs font-medium text-muted">{match.seasonName}</div>}
+                        <div class={`fixture-card p-5${match.derbyTeam ? ' fixture-card--derby' : ''}`} data-team={match.ourTeam}>
+                            {match.derbyTeam ? (
+                                <div class="mb-3">
+                                    <DerbyFaceOff homeTeam={match.homeTeam} awayTeam={match.visitorTeam} pad={1.25} seasonName={showSeason ? match.seasonName : undefined} />
                                 </div>
-                                <span class="kicker">{match.isHome ? 'Home' : 'Away'}</span>
-                            </div>
-                            <div class="text-xl font-bold text-heading mb-3">
-                                vs <span class="text-lg">{match.opponent}</span>
-                            </div>
-                            <div class="flex items-center gap-2 text-muted mb-2 text-sm">
+                            ) : (
+                                <Fragment>
+                                    <div class="flex items-center justify-between gap-2 mb-3">
+                                        <div>
+                                            <span class="badge badge-neutral badge-team">{match.ourTeam}</span>
+                                            {showSeason && <div class="mt-1.5 pl-1 text-xs font-medium text-muted">{match.seasonName}</div>}
+                                        </div>
+                                        <span class="kicker">{match.isHome ? 'Home' : 'Away'}</span>
+                                    </div>
+                                    <div class="text-xl font-bold text-heading mb-3">
+                                        vs <span class="text-lg">{match.opponent}</span>
+                                    </div>
+                                </Fragment>
+                            )}
+                            <div class={`flex items-center gap-2 text-muted mb-2 text-sm${match.derbyTeam ? ' justify-center derby-muted' : ''}`}>
                                 <Icon name="calendar" size={15} />
                                 <span class="font-semibold">{match.date}</span>
                                 <span class="text-subtle">·</span>
                                 <span>{match.time}</span>
                             </div>
-                            <div class="rounded-lg p-3 mt-1" style="background:var(--color-surface-sunken);border:1px solid var(--color-hairline);">
+                            <div class="rounded-lg p-3 mt-1 derby-venue" style="background:var(--color-surface-sunken);border:1px solid var(--color-hairline);">
                                 <div class="font-semibold text-heading text-sm mb-1 flex items-center gap-2">
                                     <Icon name="map-pin" size={14} />
                                     <span>{match.venue}</span>
@@ -397,7 +423,7 @@ function getResultBadge(result: string): { text: string; color: string } {
             </button>
             {OUR_TEAMS.map((teamName: string) => (
                 <button class="filter-btn px-4 py-2 font-semibold text-sm" data-team={teamName} aria-pressed="false">
-                    {teamName} (<span class="filter-count">{fixtures.filter(f => f.ourTeam === teamName).length + duties.filter(d => d.umpiringTeam === teamName).length}</span>)
+                    {teamName} (<span class="filter-count">{fixtures.filter(f => f.ourTeam === teamName || f.derbyTeam === teamName).length + duties.filter(d => d.umpiringTeam === teamName).length}</span>)
                 </button>
             ))}
         </div>
@@ -472,11 +498,22 @@ function getResultBadge(result: string): { text: string; color: string } {
                             <UmpiringDutyCard duty={fixture} isPast={false} seasonName={showSeason ? fixture.seasonName : undefined} />
                         ) : (
                             <div
-                                class="fixture-card p-6"
+                                class={`fixture-card p-6${fixture.derbyTeam ? ' fixture-card--derby' : ''}`}
                                 data-team={fixture.ourTeam}
+                                data-derby-team={fixture.derbyTeam ?? undefined}
                                 data-is-home={fixture.isHome}
                                 data-is-past="false"
                             >
+                                {fixture.derbyTeam ? (
+                                    <div class="mb-4">
+                                        <DerbyFaceOff homeTeam={fixture.homeTeam} awayTeam={fixture.visitorTeam} seasonName={showSeason ? fixture.seasonName : undefined} />
+                                        <div class="flex flex-wrap justify-center gap-3 text-sm mt-3 derby-muted">
+                                            <span>{fixture.date}</span>
+                                            <span>{fixture.time}</span>
+                                            <span class="px-2 py-0.5 bg-white rounded text-xs font-medium">{fixture.division}</span>
+                                        </div>
+                                    </div>
+                                ) : <Fragment>
                                 {/* Header */}
                                 <div class="flex items-start justify-between mb-4">
                                     <div>
@@ -507,9 +544,10 @@ function getResultBadge(result: string): { text: string; color: string } {
                                         </span>
                                     </div>
                                 </div>
+                                </Fragment>}
 
                                 {/* Venue Info */}
-                                <div class="rounded-lg p-3" style="background:var(--color-surface-sunken);border:1px solid var(--color-hairline);">
+                                <div class="rounded-lg p-3 derby-venue" style="background:var(--color-surface-sunken);border:1px solid var(--color-hairline);">
                                     <div class="font-semibold text-gray-900 mb-1 flex items-center gap-2">
                                         <span>{fixture.venue}</span>
                                     </div>
@@ -548,7 +586,7 @@ function getResultBadge(result: string): { text: string; color: string } {
                                 )}
 
                                 {/* Footer */}
-                                <div class="mt-4 pt-4 border-t border-gray-200 text-xs text-gray-500">
+                                <div class="mt-4 pt-4 border-t border-gray-200 text-xs text-gray-500 derby-footer">
                                     <div class="flex justify-between items-center">
                                         <span>Game #{fixture.gameNumber}{fixture.week && <> • {fixture.week}</>}</span>
                                         <span>Umpire: {fixture.umpire}</span>
@@ -595,11 +633,32 @@ function getResultBadge(result: string): { text: string; color: string } {
                                 <Fragment>
                                 {groupHeadings}
                                 <div
-                                    class="fixture-card p-6"
+                                    class={`fixture-card p-6${fixture.derbyTeam ? ' fixture-card--derby' : ''}`}
                                     data-team={fixture.ourTeam}
+                                    data-derby-team={fixture.derbyTeam ?? undefined}
                                     data-is-home={fixture.isHome}
                                     data-is-past="true"
                                 >
+                                    {fixture.derbyTeam ? (
+                                    <div class="mb-4">
+                                        <DerbyFaceOff homeTeam={fixture.homeTeam} awayTeam={fixture.visitorTeam} />
+                                        {fixture.result && (
+                                            <div class="mt-3 text-center">
+                                                <span class="result-badge result-nr">{derbyResultText(fixture)}</span>
+                                                {fixture.playerOfMatchName && (
+                                                    <div class="mt-2 text-sm text-gray-700">
+                                                        <span class="font-semibold">Player of the Match:</span> {fixture.playerOfMatchName}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                        <div class="flex flex-wrap justify-center gap-3 text-sm mt-3 derby-muted">
+                                            <span>{fixture.date}</span>
+                                            <span>{fixture.time}</span>
+                                            <span class="px-2 py-0.5 bg-white rounded text-xs font-medium">{fixture.division}</span>
+                                        </div>
+                                    </div>
+                                    ) : <Fragment>
                                     {/* Header */}
                                     <div class="flex items-start justify-between mb-4">
                                         <span class="badge badge-neutral badge-team">{fixture.ourTeam}</span>
@@ -637,9 +696,10 @@ function getResultBadge(result: string): { text: string; color: string } {
                                             </span>
                                         </div>
                                     </div>
+                                    </Fragment>}
 
                                     {/* Venue Info */}
-                                    <div class="rounded-lg p-3" style="background:var(--color-surface-sunken);border:1px solid var(--color-hairline);">
+                                    <div class="rounded-lg p-3 derby-venue" style="background:var(--color-surface-sunken);border:1px solid var(--color-hairline);">
                                         <div class="font-semibold text-gray-900 mb-1 flex items-center gap-2">
                                             <span>{fixture.venue}</span>
                                         </div>
@@ -678,7 +738,7 @@ function getResultBadge(result: string): { text: string; color: string } {
                                     )}
 
                                     {/* Footer */}
-                                    <div class="mt-4 pt-4 border-t border-gray-200 text-xs text-gray-500">
+                                    <div class="mt-4 pt-4 border-t border-gray-200 text-xs text-gray-500 derby-footer">
                                         <div class="flex justify-between items-center">
                                             <span>Game #{fixture.gameNumber}{fixture.week && <> • {fixture.week}</>}</span>
                                             <span>Umpire: {fixture.umpire}</span>
@@ -898,7 +958,9 @@ function getResultBadge(result: string): { text: string; color: string } {
 
         const typeOf = (card: Element) =>
             card.getAttribute('data-kind') === 'umpiring' ? 'umpiring' : card.getAttribute('data-is-home') === 'true' ? 'home' : 'away';
-        const teamMatches = (card: Element) => selectedTeams.size === 0 || selectedTeams.has(card.getAttribute('data-team') || '');
+        // A GSCC Derby belongs to both of our teams playing it
+        const teamsOf = (card: Element) => [card.getAttribute('data-team') || '', card.getAttribute('data-derby-team') || ''].filter(Boolean);
+        const teamMatches = (card: Element) => selectedTeams.size === 0 || teamsOf(card).some((t) => selectedTeams.has(t));
         const typeMatches = (card: Element) => selectedTypes.size === 0 || selectedTypes.has(typeOf(card));
 
         // Each row's counts follow the other row's picks but not its own, so
@@ -910,9 +972,8 @@ function getResultBadge(result: string): { text: string; color: string } {
             let teamTotal = 0;
             let typeTotal = 0;
             fixtureCards.forEach(card => {
-                const team = card.getAttribute('data-team') || '';
                 if (typeMatches(card)) {
-                    byTeam.set(team, (byTeam.get(team) || 0) + 1);
+                    teamsOf(card).forEach((team) => byTeam.set(team, (byTeam.get(team) || 0) + 1));
                     teamTotal++;
                 }
                 if (teamMatches(card)) {

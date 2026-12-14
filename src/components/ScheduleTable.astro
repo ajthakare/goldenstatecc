@@ -19,6 +19,8 @@ interface Row {
     ourTeam?: string;
     opponent?: string;
     isHome?: boolean;
+    /** GSCC Derby: the opponent is our own team */
+    derbyTeam?: string | null;
     umpire?: string;
     result?: string;
     // Duties
@@ -59,6 +61,7 @@ const shortDate = (d: Date) => d.toLocaleDateString('en-US', { weekday: 'short',
                     <tr
                         class="schedule-row"
                         data-team={team}
+                        data-derby-team={(!duty && item.derbyTeam) || undefined}
                         data-kind={duty ? 'umpiring' : undefined}
                         data-is-home={duty ? undefined : String(item.isHome)}
                         data-is-past={isPast ? 'true' : 'false'}
@@ -80,6 +83,9 @@ const shortDate = (d: Date) => d.toLocaleDateString('en-US', { weekday: 'short',
                             {duty
                                 ? <>{item.homeTeam}{' '}<span class="text-muted">vs</span>{' '}{item.visitorTeam}</>
                                 : <><span class="text-muted">vs</span>{' '}{item.opponent}</>}
+                            {!duty && item.derbyTeam && (
+                                <div class="result-line"><span class="derby-tag-inline">GSCC Derby</span></div>
+                            )}
                             {/* Past matches: the result on the line below (duties have none) */}
                             {badge && (
                                 <div class="result-line">

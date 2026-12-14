@@ -305,3 +305,28 @@ describe('hidden posts and caching', () => {
     expect(member['Netlify-Vary']).toBe('cookie=bengals_admin_session');
   });
 });
+
+describe('buildFeed: GSCC Derby stored once per team', () => {
+  const players = new Map<string, FeedPlayer>([['bear7', { id: 'bear7', name: 'Bear Seven', listed: true }]]);
+  const cats = (extra: Partial<Fixture> = {}) =>
+    fixture('cats', '2026-06-06', { gameNumber: '153', team: 'GSCC ThunderCats', opponent: 'GSCC Bears', isHomeTeam: true, ...extra });
+  const bears = (extra: Partial<Fixture> = {}) =>
+    fixture('bears', '2026-06-06', { gameNumber: '153', team: 'GSCC Bears', opponent: 'GSCC ThunderCats', isHomeTeam: false, ...extra });
+
+  it("posts one result, told by the winner, with the winner's Player of the Match", () => {
+    const { items } = buildFeed({
+      fixtures: [cats({ result: 'loss' }), bears({ result: 'win', playerOfMatch: 'bear7' })],
+      players, events: [], social: [], todayStr: TODAY,
+    });
+    const results = items.filter((i) => i.kind === 'result');
+    expect(results.map((r) => [r.title, r.potm?.playerName])).toEqual([['GSCC Bears beat GSCC ThunderCats', 'Bear Seven']]);
+  });
+
+  it('lists the coming game once, as the home team', () => {
+    const { upcoming } = buildFeed({
+      fixtures: [bears({ date: '2026-06-13' }), cats({ date: '2026-06-13' })],
+      players, events: [], social: [], todayStr: TODAY,
+    });
+    expect(upcoming.filter((i) => i.kind === 'upcoming').map((i) => i.title)).toEqual(['GSCC ThunderCats vs GSCC Bears']);
+  });
+});

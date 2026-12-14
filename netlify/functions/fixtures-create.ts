@@ -6,6 +6,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import type { Fixture, Season } from '../../src/types/player';
 import { randomUUID } from 'crypto';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { isDerbyPair } from '../../src/utils/derby';
 
 /**
  * Create a single fixture
@@ -121,15 +122,19 @@ export const handler: Handler = async (
 
     const fixtures = existingFixtures || [];
 
-    // Check for duplicate game number
-    const duplicate = fixtures.find(
+    // Check for duplicate game number. A GSCC Derby (two of our teams) is the
+    // exception: each team gets its own copy of the game for its own XI, so
+    // the other side's copy may share the number (src/utils/derby.ts)
+    const sameGame = fixtures.filter(
       f => plainGameNumber(f.gameNumber).toLowerCase() === gameNumber.toLowerCase()
     );
-    if (duplicate) {
+    const derbyCopy = sameGame.length === 1 &&
+      isDerbyPair({ seasonId, gameNumber, team, opponent }, { ...sameGame[0], seasonId });
+    if (sameGame.length > 0 && !derbyCopy) {
       return {
         statusCode: 400,
         body: JSON.stringify({
-          error: 'A fixture with this game number already exists',
+          error: 'A fixture with this game number already exists. Only a game between two of our teams can be added twice, once for each team.',
         }),
       };
     }

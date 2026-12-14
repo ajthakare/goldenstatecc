@@ -70,7 +70,29 @@ if (!session || !isMember(session)) {
   </div>
 
   <script>
+    import { teamPillStyle } from '../utils/teamColors';
+
     let fixtures: any[] = [];
+
+    // GSCC Derby header (same look as DerbyFaceOff.astro on /fixtures): our two
+    // teams face to face, the listed team's side from isHomeTeam
+    const ZAP = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>';
+    const TROPHY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>';
+    function derbyHeader(fixture: any): string {
+      const isHome = fixture.isHomeTeam !== false;
+      const home = isHome ? fixture.team : fixture.derbyTeam;
+      const away = isHome ? fixture.derbyTeam : fixture.team;
+      const side = (team: string, tag: string) => `
+        <div class="derby-side">
+          <span class="derby-pill" style="${teamPillStyle(team)}">${escapeHtml(team.replace(/^GSCC\s+/i, ''))}</span>
+          <span class="derby-tag derby-tag--${tag.toLowerCase()}">${tag}</span>
+        </div>`;
+      return `
+        <div class="derby-ribbon" style="margin:-1.5rem -1.5rem 1rem;padding:0.5rem 1.5rem;">
+          <span class="derby-ribbon__title">${ZAP} GSCC Derby</span>${TROPHY}
+        </div>
+        <div class="derby-faceoff">${side(home, 'Home')}<div class="derby-vs" aria-label="versus">VS</div>${side(away, 'Away')}</div>`;
+    }
 
     // Check for emergency contact info and show warning if missing
     async function checkEmergencyContact() {
@@ -192,7 +214,7 @@ if (!session || !isMember(session)) {
         }
 
         const card = document.createElement('div');
-        card.className = 'fixture-card';
+        card.className = fixture.derbyTeam ? 'fixture-card fixture-card--derby' : 'fixture-card';
 
         // Parse date - handle YYYY-MM-DD format as local date, not UTC
         const dateParts = fixture.date.split('-');
@@ -235,6 +257,15 @@ if (!session || !isMember(session)) {
 
         // Match fixtures.astro card layout exactly
         card.innerHTML = `
+          ${fixture.derbyTeam ? `
+          ${derbyHeader(fixture)}
+          ${showSeason && fixture.seasonName ? `<div class="mt-2 text-center text-xs font-medium derby-muted">${escapeHtml(fixture.seasonName)}</div>` : ''}
+          <div class="flex flex-wrap justify-center gap-3 text-sm mt-3 mb-4 derby-muted">
+            <span>📅 ${formattedDate}</span>
+            <span>🕐 ${fixture.time}</span>
+            <span class="px-2 py-0.5 bg-white rounded text-xs font-medium">${fixture.division}</span>
+          </div>
+          ` : `
           <!-- Header - Team badge + Home/Away -->
           <div class="flex items-start justify-between mb-4">
             <div>
@@ -264,9 +295,10 @@ if (!session || !isMember(session)) {
               </span>
             </div>
           </div>
+          `}
 
           <!-- Venue Info -->
-          <div class="bg-gray-50 rounded-lg p-3 border border-gray-200 mb-4">
+          <div class="bg-gray-50 rounded-lg p-3 border border-gray-200 mb-4 derby-venue">
             <div class="font-semibold text-gray-900 mb-1 flex items-center gap-2">
               <span>🏟️</span>
               <span>${fixture.venue}</span>
