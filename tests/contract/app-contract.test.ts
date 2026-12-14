@@ -307,7 +307,7 @@ const contracts: Contract[] = [
     shape: arr(obj({
       id: str, gameNumber: str, date: str, time: str, team: str, opponent: str, venue: str, division: str,
       groundAddress: opt(str), isHomeTeam: bool, seasonName: str, availabilityOpen: bool,
-      myAvailability: nul(bool), submittedAt: nul(str), canVote: bool,
+      myAvailability: nul(bool), submittedAt: nul(str), canVote: bool, derbyTeam: nul(str),
       availabilityCounts: obj({ available: num, unavailable: num, noResponse: num }),
     })),
   },
