@@ -81,7 +81,7 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-route={Astro.routePattern} data-route-params={JSON.stringify(Astro.params)}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -720,6 +720,12 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
         }
       }
     </style>
+
+    <!-- Usage telemetry: page views and data-track clicks (src/telemetry) -->
+    <script>
+      import { startTelemetry } from '../telemetry/client/tracker';
+      startTelemetry();
+    </script>
 
     <!-- Toast Notification System -->
     <script>

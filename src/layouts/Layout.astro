@@ -35,7 +35,7 @@ const vapidPublicKey = import.meta.env.PUBLIC_VAPID_PUBLIC_KEY || '';
 ---
 
 <!doctype html>
-<html lang="en" data-vapid-key={vapidPublicKey}>
+<html lang="en" data-vapid-key={vapidPublicKey} data-route={Astro.routePattern} data-route-params={JSON.stringify(Astro.params)}>
     <head>
         <meta charset="UTF-8" />
         <title>{title}</title>
@@ -136,6 +136,12 @@ const vapidPublicKey = import.meta.env.PUBLIC_VAPID_PUBLIC_KEY || '';
             </div>
           </div>
         )}
+
+        <!-- Usage telemetry: page views and data-track clicks (src/telemetry) -->
+        <script>
+          import { startTelemetry } from '../telemetry/client/tracker';
+          startTelemetry();
+        </script>
 
         <script>
           // Register service worker

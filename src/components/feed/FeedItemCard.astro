@@ -72,12 +72,12 @@ const dateLabel = new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
             <span class="feed-kind"><Icon name={kindIcon[item.kind] || 'star'} size={12} /> {kindLabel[item.kind]}</span>
             <span>{dateLabel}</span>
             {item.link && (
-                <a href={item.link.href} target="_blank" rel="noopener noreferrer" class="feed-link">
+                <a href={item.link.href} target="_blank" rel="noopener noreferrer" class="feed-link" data-track="feed.link.opened">
                     {item.link.label} <Icon name="external-link" size={11} />
                 </a>
             )}
             {item.scorecardUrl && (
-                <a href={item.scorecardUrl} target="_blank" rel="noopener noreferrer" class="feed-link">
+                <a href={item.scorecardUrl} target="_blank" rel="noopener noreferrer" class="feed-link" data-track="feed.scorecard.opened">
                     Scorecard <Icon name="external-link" size={11} />
                 </a>
             )}

@@ -173,7 +173,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `schedule-club-feed` | Every 6h (:15 UTC) | Rebuilds the stored Club Feed |
 | `schedule-overlay-clear` | Sun 11 PM | Clears the stream overlay match IDs so next weekend's streams start without a ticker |
 
-`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed` and `stream-overlay` (match-day state) aren't in it. Add new stores there.
+`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state) and `analytics` (raw usage events, too big for the one-file backup) aren't in it. Add new stores there.
 
 ## Live Score and Streaming Overlays
 
@@ -183,6 +183,15 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 - Drawn at 1920×1080 and scaled by `public/overlay/fit.js` (CSS zoom on Android, transform elsewhere; `?debug=1` shows the measured size). The viewport is locked to `device-width`, zoom 1, or Android web views report the wrong size
 - Prism on iPhone doesn't show the embedded ticker; `/admin/stream` shows the direct CricClubs link to add as a separate source there
 - Match IDs: `stream-overlay` store, current state only (no history or audit), set by `overlay-match-update` (admin), cleared Sundays by `schedule-overlay-clear`
+
+## Telemetry (usage analytics)
+
+- Module: `src/telemetry/` (see its `README.md`). The tracking plan is `src/telemetry/catalog.ts`: event names, allowed properties, tracked controls, pages whose id is kept
+- Both layouts call `startTelemetry()`: page views, time on page and `data-track="<control>"` clicks, sent once per page visit by `sendBeacon` to `telemetry-ingest` (public; actor from the session, visitors under a daily-changing id; bots and `navigator.webdriver` ignored)
+- To track a click: add the control to `TRACKED_CONTROLS` and put `data-track` on the element (`tests/unit/telemetry.test.ts` checks both)
+- Native app: will send `X-GSCC-Client: ios|android/<version>` and screen views (tracker item)
+- Audit stream (`audit-trail` store), nightly rollup, `/admin/activity` and `/admin/insights` are later PRs; `addAuditLog` and `/admin/audit-logs` are unchanged until the side-by-side cutover
+- Switches: `TELEMETRY_ENABLED`, `TELEMETRY_SAMPLE`, `TELEMETRY_DEV` (off under `netlify dev` unless set, since dev writes production Blobs)
 
 ## Admin System
 
@@ -257,7 +266,8 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `winter-checkin` | Winter Check-In + Summer feedback responses |
 | `submission-metadata` | Review status for contact form submissions (the submissions themselves are in Netlify Forms) |
 | `finance` | Per-season Finance V1 docs (`season-<seasonId>` + `seasons-index`): integer cents (`amountCents`), budget, dues, ledger, soft-voids & permanent edit history (`src/types/finance.ts`, `src/utils/finance.ts`). Backed up weekly by `backup-weekly` |
-| `audit-logs` | Admin action audit trail, by month |
+| `audit-logs` | Admin action audit trail, by month (being replaced by telemetry, see below) |
+| `analytics` | Telemetry: page views, time on page, tracked clicks as raw NDJSON, `raw/<Pacific day>/<time>-<random>.ndjson` (`src/telemetry/`) |
 
 Sessions aren't stored: they're signed JWTs in a cookie.
 
@@ -486,6 +496,7 @@ touch local-debug/scripts/check-data-integrity.js
 - `GITHUB_HIGHLIGHTS_TOKEN` - Highlights Studio (`highlights-jobs`): fine-grained GitHub PAT with `Actions: Read and write` scoped to `kchetan/cricket-highlights`
 - `YOUTUBE_API_KEY` (and optional `YOUTUBE_CHANNEL_HANDLE`) - YouTube in the social feed
 - `WINTER_CHECKIN_MEMBERS_OPEN`, `PUBLIC_DISABLE_UPLOADS` - Feature switches
+- `TELEMETRY_ENABLED`, `TELEMETRY_SAMPLE`, `TELEMETRY_DEV` - Telemetry switches (see `src/telemetry/README.md`)
 
 **Netlify Features Used:**
 - Functions (serverless API)
