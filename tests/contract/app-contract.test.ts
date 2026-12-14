@@ -422,7 +422,7 @@ const contracts: Contract[] = [
   {
     // No status filter: every player, inactive included (umpire fee "Paid By" search)
     fn: 'players-list', app: 'app/admin/fixture/[id].tsx useAllPlayers (lib/admin/players.ts)', opts: () => ({ auth: admin() }),
-    shape: arr(obj({ id: str, firstName: str, lastName: str, usacId: opt(str), isActive: bool })),
+    shape: arr(obj({ id: str, firstName: str, lastName: str, usacId: opt(str), isActive: bool, registrationStatus: opt(str) })),
   },
   {
     fn: 'practice-admin-list', app: 'lib/admin/practice.ts AdminPractice', opts: () => ({ auth: admin() }),

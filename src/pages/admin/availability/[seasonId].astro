@@ -915,7 +915,10 @@ const fixtureId = Astro.url.searchParams.get('fid') || '';
         const name = `${p.firstName} ${p.lastName}`.trim();
         let label = counts[name] > 1 ? `${name} (${p.usacId || p.id.slice(0, 6)})` : name;
         if (!p.isActive) label += ' – inactive';
-        return { id: p.id, name, label };
+        // Registrations that were never approved aren't club members: kept for looking up
+        // a saved payer, but not offered in the search
+        const pickable = p.registrationStatus !== 'pending' && p.registrationStatus !== 'rejected';
+        return { id: p.id, name, label, pickable };
       });
     } catch { payerPool = []; }
     return payerPool;
@@ -924,7 +927,7 @@ const fixtureId = Astro.url.searchParams.get('fid') || '';
   async function fillPayerSearchOptions() {
     const pool = await loadPayerPool();
     document.getElementById('umpire-fee-payer-options').innerHTML =
-      pool.map(p => `<option value="${escapeHtml(p.label)}"></option>`).join('');
+      pool.filter(p => p.pickable).map(p => `<option value="${escapeHtml(p.label)}"></option>`).join('');
   }
 
   // Add a non-XI member to the select (under "Other members") and choose them
@@ -959,7 +962,7 @@ const fixtureId = Astro.url.searchParams.get('fid') || '';
   document.getElementById('umpire-fee-payer-search')?.addEventListener('change', async (e) => {
     const text = e.target.value.trim();
     if (!text) return;
-    const pool = await loadPayerPool();
+    const pool = (await loadPayerPool()).filter(x => x.pickable);
     const lower = text.toLowerCase();
     const p = pool.find(x => x.label.toLowerCase() === lower) ||
       (pool.filter(x => x.name.toLowerCase() === lower).length === 1 ? pool.find(x => x.name.toLowerCase() === lower) : null);
