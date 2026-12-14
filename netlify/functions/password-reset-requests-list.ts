@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentSuperAdmin } from './_admin-auth';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List all password reset requests
@@ -9,7 +10,7 @@ import { isCurrentSuperAdmin } from './_admin-auth';
  * Requires: Valid super admin session
  * Returns: Array of password reset requests
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -67,3 +68,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('password-reset-requests-list', handle);

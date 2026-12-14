@@ -2,13 +2,14 @@ import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import type { Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Check if user has a valid session (admin or member)
  * GET /api/auth-check
  * Returns: Session status and user info
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -132,3 +133,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('auth-check', handle);

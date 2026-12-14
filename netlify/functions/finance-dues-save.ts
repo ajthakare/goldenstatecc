@@ -28,6 +28,7 @@ import {
   resolveSeasonMeta,
   updateSeasonFinanceDoc,
 } from './_finance';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const validTierSet = new Set<string>(DUES_TIERS);
 const sanitizeTier = (t: unknown): DuesTier =>
@@ -38,7 +39,7 @@ const sanitizeTier = (t: unknown): DuesTier =>
  * (including closed-season straggler cash routing), soft-void payments, and CSV import.
  * POST /.netlify/functions/finance-dues-save
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   if (event.httpMethod !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
@@ -864,3 +865,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     });
   }
 };
+
+export const handler = withTelemetry('finance-dues-save', handle);

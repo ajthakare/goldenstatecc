@@ -2,6 +2,9 @@
 export const prerender = false;
 
 import { logoutCookies } from '../middleware/auth';
+import { auditLogout } from '../telemetry/server/audit';
+
+await auditLogout(Astro.request);
 
 // Clear the session cookie (shared and host-only), then go to login if
 // ?from=pwa, otherwise the home page

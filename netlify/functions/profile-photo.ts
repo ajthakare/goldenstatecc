@@ -4,6 +4,7 @@ import { isCurrentAdmin, isCurrentMember } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { blobStore, loadPlayers } from './_profile-stats';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Upload or remove a profile photo
@@ -30,7 +31,7 @@ function detectImageType(bytes: Buffer): string | null {
   return null;
 }
 
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session || !(await isCurrentMember(session))) {
@@ -129,3 +130,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to update profile photo' }) };
   }
 };
+
+export const handler = withTelemetry('profile-photo', handle);

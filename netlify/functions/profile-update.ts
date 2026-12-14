@@ -8,6 +8,7 @@ import type { Player } from '../../src/types/player';
 import { BATTING_STYLES, BOWLING_STYLES, PLAYER_ROLES } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../../src/utils/cricclubs';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update member profile (phone, password, usacId, playerRole, cricket style, CricClubs link and ID,
@@ -17,7 +18,7 @@ import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../..
  *         cricclubsUrl?, cricclubsId?, emergencyContactName?, emergencyContactNumber?, jobCompany?, jobTitle?,
  *         privacy?: { showPhone?, showCompany? } }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -346,3 +347,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('profile-update', handle);

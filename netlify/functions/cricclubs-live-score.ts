@@ -1,6 +1,7 @@
 import { Handler, HandlerEvent } from '@netlify/functions';
 import chromium from '@sparticuz/chromium';
 import puppeteer from 'puppeteer-core';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 // GSCC's fixed CricClubs club ID (see cricclubsTickerUrl in src/utils/streamOverlay.ts)
 const CLUB_ID = '1191';
@@ -27,7 +28,7 @@ interface LiveScoreResult {
  * a real headless browser lets that JS run normally and fetch the data
  * itself, then we read the result back out of the DOM.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   const matchId = event.queryStringParameters?.matchId;
 
   if (!matchId || !/^\d+$/.test(matchId)) {
@@ -116,3 +117,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     }
   }
 };
+
+export const handler = withTelemetry('cricclubs-live-score', handle);

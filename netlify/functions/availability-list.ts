@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { FixtureAvailability } from '../../src/types/player';
 import { parseLocalDate } from './_utils';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List availability records with filtering
@@ -11,7 +12,7 @@ import { parseLocalDate } from './_utils';
  * Requires: Valid admin session
  * Returns: Array of availability summaries with stats
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -211,3 +212,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('availability-list', handle);

@@ -8,12 +8,13 @@ import {
   loadFinanceIndex,
   loadSeasonsList,
 } from './_finance';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Strict Jan 1 – Dec 31 Cash-Basis 501(c)(3) Annual Report across all seasons.
  * GET /.netlify/functions/finance-annual-report?year=2026
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   if (event.httpMethod !== 'GET') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
@@ -65,3 +66,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     });
   }
 };
+
+export const handler = withTelemetry('finance-annual-report', handle);

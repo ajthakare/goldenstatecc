@@ -5,6 +5,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { CoreRosterAssignment, Player, Season } from '../../src/types/player';
 import { randomUUID } from 'crypto';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Mark or unmark player as core to a team
@@ -13,7 +14,7 @@ import { randomUUID } from 'crypto';
  * Body: { playerId, teamName, seasonId, isCore: boolean }
  * Returns: Updated CoreRosterAssignment
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -198,3 +199,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('core-roster-update', handle);

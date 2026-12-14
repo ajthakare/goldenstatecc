@@ -6,6 +6,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { json, loadDuties, loadSeason, saveDuties } from './_umpiring';
 import { importDutyRows } from '../../src/utils/umpiring';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Import umpiring duties from the league schedule CSV (same columns as the
@@ -16,7 +17,7 @@ import { importDutyRows } from '../../src/utils/umpiring';
  * Requires: admin
  * Body: { seasonId, csvData, dryRun? }  dryRun: preview counts without saving
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) return json(401, { error: 'Unauthorized' });
@@ -71,3 +72,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Failed to import umpiring duties' });
   }
 };
+
+export const handler = withTelemetry('umpiring-duties-import', handle);

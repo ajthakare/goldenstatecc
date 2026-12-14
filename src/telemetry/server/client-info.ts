@@ -63,7 +63,24 @@ export function parseClientHeader(value: string | undefined): { channel: Channel
   return { channel: match[1].toLowerCase() as Channel, ...(match[2] ? { appVersion: match[2] } : {}) };
 }
 
-export function clientInfo(headers: HeaderSource, browserChannel?: string): ClientInfo {
+/** Value of one cookie from the Cookie header */
+export function cookieValue(headers: HeaderSource, name: string): string | undefined {
+  const cookies = header(headers, 'cookie');
+  if (!cookies) return undefined;
+  for (const part of cookies.split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === name) return decodeURIComponent(rest.join('='));
+  }
+  return undefined;
+}
+
+/**
+ * The browser's channel for ordinary fetches (not the beacon): the tracker
+ * keeps it in the `gscc_client` cookie, which every same-site request carries.
+ */
+export const CLIENT_COOKIE = 'gscc_client';
+
+export function clientInfo(headers: HeaderSource, browserChannel = cookieValue(headers, CLIENT_COOKIE)): ClientInfo {
   const ua = header(headers, 'user-agent') || '';
   const app = parseClientHeader(header(headers, 'x-gscc-client'));
   const os = app ? (app.channel as OperatingSystem) : osFromUserAgent(ua);

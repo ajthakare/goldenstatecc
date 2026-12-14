@@ -5,6 +5,7 @@ import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { CLUB_ROLES, type ClubRole, type Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Promote a registered member to admin or super_admin role
@@ -12,7 +13,7 @@ import { readPlayersForUpdate, writePlayers } from './_players-store';
  * Body: { playerId, role }
  * Requires: Super admin session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -189,3 +190,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('admin-users-promote', handle);

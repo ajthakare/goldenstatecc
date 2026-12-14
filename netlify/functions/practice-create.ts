@@ -8,6 +8,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
 import { getPacificToday } from './_utils';
 import { buildNetSessions } from './_practice-schedule';
 import { DEFAULT_PRACTICE_SETTINGS, validatePracticeSettings } from '../../src/utils/practiceSlots';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Create a practice session
@@ -18,7 +19,7 @@ import { DEFAULT_PRACTICE_SETTINGS, validatePracticeSettings } from '../../src/u
  *   (creates both linked slots, like the Saturday job)
  * Returns: Created practice session (`data`), and every session created (`created`)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -255,3 +256,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-create', handle);

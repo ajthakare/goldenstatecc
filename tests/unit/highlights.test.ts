@@ -19,6 +19,12 @@ vi.mock('@netlify/blobs', () => ({
         setJSON: async (_key: string, value: any[]) => {
           mockAuditLogs = value;
         },
+        // addAuditLog saves through updateJSON (read with ETag, conditional set)
+        getWithMetadata: async () => ({ data: mockAuditLogs, etag: 'e1' }),
+        set: async (_key: string, value: string) => {
+          mockAuditLogs = JSON.parse(value);
+          return { modified: true };
+        },
       };
     }
     return {

@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { SITE_CONFIG, isWinterCheckInAdminRestricted } from '../../src/config';
 import type { WinterCheckInResponse, WinterCheckInSummary } from '../../src/types/winter';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const wc = SITE_CONFIG.winterCheckIn;
 const RESPONSES_KEY = `responses-${wc.seasonKey}`;
@@ -13,7 +14,7 @@ const RESPONSES_KEY = `responses-${wc.seasonKey}`;
  * GET /.netlify/functions/winter-checkin-list
  * Requires: admin / super_admin session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   _context: HandlerContext
 ) => {
@@ -74,3 +75,5 @@ export const handler: Handler = async (
     return { statusCode: 500, body: JSON.stringify({ error: 'Internal server error' }) };
   }
 };
+
+export const handler = withTelemetry('winter-checkin-list', handle);

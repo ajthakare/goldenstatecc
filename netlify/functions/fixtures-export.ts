@@ -5,6 +5,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import type { Fixture } from '../../src/types/player';
 import Papa from 'papaparse';
 import { parseLocalDate } from './_utils';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Export fixtures to CSV
@@ -12,7 +13,7 @@ import { parseLocalDate } from './_utils';
  * Requires: Valid admin session
  * Returns: CSV file
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -105,3 +106,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('fixtures-export', handle);

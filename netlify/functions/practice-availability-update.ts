@@ -7,6 +7,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
 import { getPacificToday } from './_utils';
 import { updateJSON } from './_blobs';
 import { checkSlotVote, isCommitted } from '../../src/utils/practiceSlots';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 class VoteRefused extends Error {
   constructor(message: string, public statusCode: number) {
@@ -25,7 +26,7 @@ class VoteRefused extends Error {
  *   wholeEvening: true Not available (or null to clear) applies to every slot of the evening
  * Requires: Member session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -329,3 +330,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-availability-update', handle);

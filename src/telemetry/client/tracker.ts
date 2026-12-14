@@ -97,6 +97,12 @@ export function startTelemetry(): void {
     params = html.dataset.routeParams ? JSON.parse(html.dataset.routeParams) : undefined;
   } catch { /* no params */ }
 
+  // Lets the server tell web / installed web app apart on ordinary fetches too (audit events)
+  try {
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `gscc_client=${channel()}; path=/; max-age=31536000; SameSite=Lax${secure}`;
+  } catch { /* cookies blocked */ }
+
   const pageViewId = randomId();
   const queue: ClientEventInput[] = [];
   let visibleSince = document.visibilityState === 'visible' ? Date.now() : 0;

@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 interface SubmissionMetadata {
   id: string;
@@ -17,7 +18,7 @@ interface SubmissionMetadata {
  * Requires: Valid admin session
  * Returns: Object mapping submission IDs to metadata
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -79,3 +80,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('get-submission-metadata', handle);

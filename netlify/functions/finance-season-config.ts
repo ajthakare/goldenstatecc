@@ -17,13 +17,14 @@ import {
   parseJsonBody,
   updateSeasonFinanceDoc,
 } from './_finance';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update season finance settings: fee defaults, carry-forward chain, BofA checkpoint,
  * or Close/Lock & Super-Admin Unlock transitions.
  * POST /.netlify/functions/finance-season-config
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   if (event.httpMethod !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
@@ -343,3 +344,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(isClientErr ? 400 : 500, { error: msg });
   }
 };
+
+export const handler = withTelemetry('finance-season-config', handle);

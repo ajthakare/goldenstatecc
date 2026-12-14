@@ -5,7 +5,7 @@
  * `props` differ by event (see catalog.ts). Raw events are append-only and
  * are the source of truth: daily files and totals are rebuilt from them.
  */
-import type { Channel, Form, OperatingSystem } from './catalog';
+import type { AuditOutcome, Channel, Form, OperatingSystem } from './catalog';
 
 export type Stream = 'analytics' | 'audit';
 
@@ -28,6 +28,10 @@ export interface TelemetryEvent {
   receivedAt: string;
   stream: Stream;
   event: string;
+  /** Audit only: did the action work */
+  outcome?: AuditOutcome;
+  /** Audit only: the Netlify function that recorded it */
+  fn?: string;
   /** Signed-in player; null for visitors */
   actor: { id: string; role: string } | null;
   /** Visitors only: a random id that changes every day, so a visitor can't be followed across days */
@@ -37,7 +41,7 @@ export interface TelemetryEvent {
   /** Ties a page.viewed to its page.left reports */
   pageViewId?: string;
   client: ClientInfo;
-  /** Route pattern, e.g. /players/[id] (never the full URL) */
+  /** Route pattern, e.g. /players/[id] (never the full URL); for audit, the page path with ids as [id] */
   page?: string;
   target?: { type: string; id: string };
   props?: Record<string, PropValue>;

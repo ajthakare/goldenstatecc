@@ -3,6 +3,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { json, loadDuties, saveDuties } from './_umpiring';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete umpiring duties.
@@ -10,7 +11,7 @@ import { json, loadDuties, saveDuties } from './_umpiring';
  * Requires: admin
  * Body: { seasonId, ids: string[] }
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) return json(401, { error: 'Unauthorized' });
@@ -48,3 +49,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Failed to delete umpiring duties' });
   }
 };
+
+export const handler = withTelemetry('umpiring-duties-delete', handle);

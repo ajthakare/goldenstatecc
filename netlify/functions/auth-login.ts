@@ -16,6 +16,8 @@ import {
   playerAttemptKey,
   recordFailure,
 } from './_password-attempts';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
+import { audit } from '../../src/telemetry/server/audit';
 
 /**
  * Handle unified login (admin and member)
@@ -24,7 +26,7 @@ import {
  * Returns: Success with the session cookie set (website), or with the token in
  * the JSON body and no cookie (app, which sends it back as Authorization: Bearer)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -67,11 +69,25 @@ export const handler: Handler = async (
     // Wrong-password limit, counted per account; an unknown email gets its own
     // count and the same responses, so a lockout doesn't reveal whether it exists
     const attemptKey = player ? playerAttemptKey(player.id) : emailAttemptKey(normalizedEmail);
+    const client = isApp ? 'app' : 'web';
+    // A failed sign-in proves nothing about who tried, so the account is the target, never the actor
+    const failed = (reason: 'invalid' | 'locked' | 'blocked') =>
+      audit('auth.login.failed', {
+        outcome: 'denied',
+        actor: null,
+        ...(player ? { target: { type: 'player', id: player.id } } : {}),
+        props: { reason, client, knownAccount: !!player },
+      });
+
     const locked = await lockedFor(attemptKey);
-    if (locked) return lockedResponse(locked);
+    if (locked) {
+      await failed('locked');
+      return lockedResponse(locked);
+    }
 
     const invalid = async () => {
       const nowLocked = await recordFailure(attemptKey);
+      await failed(nowLocked ? 'locked' : 'invalid');
       if (nowLocked) return lockedResponse(nowLocked);
       return {
         statusCode: 401,
@@ -83,6 +99,7 @@ export const handler: Handler = async (
     const blocked = loginBlock(player);
     if (!player) return invalid();
     if (blocked) {
+      await failed('blocked');
       return {
         statusCode: blocked.statusCode,
         body: JSON.stringify({ error: blocked.error }),
@@ -99,6 +116,7 @@ export const handler: Handler = async (
     await writePlayers(players);
 
     const { role, displayName } = sessionClaims(player);
+    await audit('auth.login.succeeded', { actor: { id: player.id, role }, props: { client } });
 
     if (isApp) {
       // The app keeps the token in the phone's secure storage and renews it on every launch
@@ -145,3 +163,6 @@ export const handler: Handler = async (
     };
   }
 };
+
+// Sign-in records its own failures (auth.login.failed), so only crashes are added here
+export const handler = withTelemetry('auth-login', handle, { failures: 'errors-only' });

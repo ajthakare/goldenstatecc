@@ -4,6 +4,7 @@ import { loadPlayers } from './_profile-stats';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PlayerStatistics, Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * PERFORMANCE OPTIMIZATION: Bulk endpoint for career statistics
@@ -20,7 +21,7 @@ import type { PlayerStatistics, Player } from '../../src/types/player';
  * - After: 1 API call × 500ms = 0.5 seconds
  * - Improvement: 96% reduction in load time
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -172,3 +173,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('statistics-career-bulk', handle);

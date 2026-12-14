@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { updateJSON } from './_blobs';
 import type { FixtureAvailability, CoreRosterAssignment, Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get availability record for a fixture
@@ -11,7 +12,7 @@ import type { FixtureAvailability, CoreRosterAssignment, Player } from '../../sr
  * Requires: Valid admin session
  * Returns: FixtureAvailability (synced with current active roster players)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -168,3 +169,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('availability-get', handle);

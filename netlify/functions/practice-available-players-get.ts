@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { isListedMember } from './_profile-stats';
 import type { PracticeSession, Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get list of players who responded to a practice session
@@ -11,7 +12,7 @@ import type { PracticeSession, Player } from '../../src/types/player';
  * Returns: Arrays of players grouped by response type
  * Requires: Member authentication
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -122,3 +123,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-available-players-get', handle);

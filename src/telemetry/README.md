@@ -5,16 +5,35 @@ storage; there is no third-party analytics service.
 
 ## Two streams
 
-| | Analytics | Audit (later PR) |
+| | Analytics | Audit |
 | :-- | :-- | :-- |
 | Answers | What people look at and use | Who changed what, did it work |
 | Written by | Browser / app → `telemetry-ingest` | Netlify functions directly |
 | Complete? | Best effort, batched, can be sampled | Always, never sampled |
 | Store | `analytics` | `audit-trail` |
 
-Until the audit stream lands, `addAuditLog` (`src/utils/auditLog.ts`) and
-`/admin/audit-logs` work as before. The plan is to run both side by side
-before retiring the old one.
+### Audit stream, side by side with the old audit log
+
+- `addAuditLog` (`src/utils/auditLog.ts`) writes **both**: the old monthly list
+  (`audit-logs`, shown at `/admin/audit-logs`, now saved with `updateJSON` so
+  entries can't overwrite each other) and an event in `audit-trail`.
+- The event name comes from `LEGACY_AUDIT_ACTIONS` in `catalog.ts`; a test fails
+  if a call site uses an action that isn't mapped.
+- Kept from the old arguments: a summary with emails removed, the target label,
+  club ids (`KEPT_ID_KEYS`), numbers, true/false, changed field names. Other
+  text in `details` is dropped (it can hold emails).
+- Every function is exported through `withTelemetry('<name>', handle)`, which
+  gives `audit()` the request: actor from the session, page from the Referer
+  (ids as `[id]`), device from the User-Agent, web vs installed web app from the
+  `gscc_client` cookie the tracker sets. It also records `api.request.failed`
+  for crashes and 5xx, and for refused/invalid changes (4xx on non-GET).
+- Sign-in records `auth.login.succeeded` / `auth.login.failed` (the account as
+  target, never the actor, no email); the logout pages record `auth.logout.completed`.
+- After about a week of both, the cutover PR replaces `addAuditLog` with
+  `audit()` and retires `/admin/audit-logs` (tracker: "Run old and new audit side by side").
+- `audit-trail` isn't in `backup-weekly` yet: one blob per event would make the
+  backup's one-by-one reads grow without limit. It goes in once the nightly
+  rollup writes daily files; until then the old `audit-logs` is backed up.
 
 ## Layout
 
@@ -24,7 +43,10 @@ envelope.ts           stored event + client batch types
 client/tracker.ts     browser: page views, time on page, data-track clicks, sendBeacon
 server/client-info.ts web / pwa-player / pwa-admin / ios / android, device, OS, bots
 server/ingest.ts      validates a batch against the catalog, sets actor from the session
-server/sink.ts        storage adapter (Blobs, one NDJSON blob per batch)
+server/sink.ts        storage adapter (Blobs, one NDJSON blob per batch / audit event)
+server/audit.ts       audit(), legacy addAuditLog mapping, email redaction, logout
+server/withTelemetry.ts  handler wrapper: request context + failure events
+server/context.ts     the current request (AsyncLocalStorage)
 server/config.ts      env switches, club day
 ```
 

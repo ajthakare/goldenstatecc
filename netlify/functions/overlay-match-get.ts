@@ -10,6 +10,7 @@ import {
   type OverlayTeam,
   type OverlayTeamMatch,
 } from '../../src/utils/streamOverlay';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Current CricClubs match ID per team, for the stream overlays
@@ -26,7 +27,7 @@ const JSON_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
 };
 
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'GET') {
     return { statusCode: 405, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -60,3 +61,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Failed to load match IDs' }) };
   }
 };
+
+export const handler = withTelemetry('overlay-match-get', handle);

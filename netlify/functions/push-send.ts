@@ -14,10 +14,11 @@ import {
   loadNotificationGroups,
 } from './_notification-groups';
 import { sendPushTo, type PushPayload } from './_push-utils';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
-export default async (req: Request, _context: Context) => {
+const handle = async (req: Request, _context: Context) => {
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
       status: 405,
@@ -165,3 +166,5 @@ export default async (req: Request, _context: Context) => {
     });
   }
 };
+
+export default withTelemetry('push-send', handle);

@@ -1,6 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import type { Season } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get currently active season
@@ -8,7 +9,7 @@ import type { Season } from '../../src/types/player';
  * Public endpoint - no authentication required
  * Returns: Active season or null
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -57,3 +58,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('seasons-get-active', handle);

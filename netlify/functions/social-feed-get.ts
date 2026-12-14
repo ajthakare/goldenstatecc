@@ -1,6 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import type { SocialFeedData } from '../../src/types/social';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get the combined Instagram + YouTube feed for the /gallery carousel
@@ -13,7 +14,7 @@ import type { SocialFeedData } from '../../src/types/social';
  */
 const JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' };
 
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -47,3 +48,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('social-feed-get', handle);

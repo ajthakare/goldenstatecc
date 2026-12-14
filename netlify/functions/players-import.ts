@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import Papa from 'papaparse';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../../src/utils/cricclubs';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Bulk import players from CSV
@@ -17,7 +18,7 @@ import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../..
  * Body: { csvData, mode: 'create' | 'update' | 'upsert' }
  * Returns: ImportResult { created, updated, errors }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -379,3 +380,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('players-import', handle);

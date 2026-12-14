@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import type { Fixture } from '../../src/types/player';
 import { parseLocalDate } from './_utils';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List fixtures for a season
@@ -9,7 +10,7 @@ import { parseLocalDate } from './_utils';
  * Public endpoint - no authentication required
  * Returns: Array of fixtures
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -108,3 +109,5 @@ async function getFixturesForSeason(seasonId: string) {
     body: JSON.stringify(sortedFixtures),
   };
 }
+
+export const handler = withTelemetry('fixtures-list', handle);

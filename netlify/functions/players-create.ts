@@ -8,6 +8,7 @@ import { randomUUID } from 'crypto';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../../src/utils/cricclubs';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Create a new player in the global pool
@@ -16,7 +17,7 @@ import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../..
  * Body: { firstName, lastName, email, phone, emergencyContactName, emergencyContactNumber, jobCompany, jobTitle, usacId, cricclubsId, cricclubsUrl, role, isActive }
  * Returns: Created player
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -289,3 +290,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('players-create', handle);

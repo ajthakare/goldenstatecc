@@ -4,6 +4,7 @@ import { isCurrentMember } from './_admin-auth';
 import { viewStoredFeed } from '../../src/utils/feed';
 import { buildLiveFeed, readStoredFeed } from './_club-feed';
 import { todayString } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * The Club Feed as JSON, for the native app: the same posts /feed shows.
@@ -17,7 +18,7 @@ import { todayString } from './_profile-stats';
  * are site-relative (/players/..., /.netlify/functions/player-avatar...):
  * the app prefixes its API base.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'GET') {
     return { statusCode: 405, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -50,3 +51,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     };
   }
 };
+
+export const handler = withTelemetry('club-feed-stored', handle);

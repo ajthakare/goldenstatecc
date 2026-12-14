@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { isListedMember } from './_profile-stats';
 import type { FixtureAvailability, Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get list of available players for a fixture
@@ -11,7 +12,7 @@ import type { FixtureAvailability, Player } from '../../src/types/player';
  * Returns: Array of player names who marked themselves as available or selected
  * Requires: Member authentication (any authenticated user can view)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -117,3 +118,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('fixture-available-players-get', handle);

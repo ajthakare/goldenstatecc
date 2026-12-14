@@ -5,6 +5,7 @@ import type { PracticeSession } from '../../src/types/player';
 import { getPacificToday } from './_utils';
 import { loadPractices, loadSeasonsInPlay } from './_seasons';
 import { battingCount, isCommitted } from '../../src/utils/practiceSlots';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List upcoming practice sessions for authenticated member (next 30 days)
@@ -12,7 +13,7 @@ import { battingCount, isCommitted } from '../../src/utils/practiceSlots';
  * Requires: Member session
  * Returns: Array of practices for player's teams with availability info
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -160,3 +161,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-list', handle);

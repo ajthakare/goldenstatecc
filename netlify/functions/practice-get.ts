@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PracticeSession, Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get a single practice session with all player responses
@@ -10,7 +11,7 @@ import type { PracticeSession, Player } from '../../src/types/player';
  * Requires: Valid admin session
  * Returns: Practice session with full details
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -133,3 +134,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-get', handle);

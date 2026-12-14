@@ -6,6 +6,7 @@ import { battingCount } from '../../src/utils/practiceSlots';
 import type { PracticeSession } from '../../src/types/player';
 import { loadPractices, loadSeasonsInPlay } from './_seasons';
 import { todayString } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List all practice sessions for admin
@@ -15,7 +16,7 @@ import { todayString } from './_profile-stats';
  * Requires: Valid admin session
  * Returns: Array of practice sessions with stats
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -148,3 +149,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-admin-list', handle);

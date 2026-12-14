@@ -10,6 +10,7 @@ import { todayString } from './_profile-stats';
 import { findFixture, loadSeasonsInPlay } from './_seasons';
 import { updateJSON } from './_blobs';
 import { availabilityKey, availabilityStore, upsertAvailabilityIndex } from './_availability';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update member availability for a fixture (binary: true/false only, next 7 days only)
@@ -17,7 +18,7 @@ import { availabilityKey, availabilityStore, upsertAvailabilityIndex } from './_
  * Body: { fixtureId, available, notes? }
  * Requires: Member session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -253,3 +254,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('member-availability-update', handle);

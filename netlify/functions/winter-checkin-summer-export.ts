@@ -8,6 +8,7 @@ import {
   SUMMER_FEEDBACK_COLUMNS,
   type WinterCheckInResponse,
 } from '../../src/types/winter';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const wc = SITE_CONFIG.winterCheckIn;
 const RESPONSES_KEY = `responses-${wc.seasonKey}`;
@@ -17,7 +18,7 @@ const RESPONSES_KEY = `responses-${wc.seasonKey}`;
  * GET /.netlify/functions/winter-checkin-summer-export
  * Requires: admin / super_admin session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   _context: HandlerContext
 ) => {
@@ -88,3 +89,5 @@ export const handler: Handler = async (
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to export' }) };
   }
 };
+
+export const handler = withTelemetry('winter-checkin-summer-export', handle);

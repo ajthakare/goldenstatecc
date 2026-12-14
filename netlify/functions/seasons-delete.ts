@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Season } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete a season
@@ -12,7 +13,7 @@ import type { Season } from '../../src/types/player';
  * Body: { id }
  * Returns: Success message
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -125,3 +126,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('seasons-delete', handle);

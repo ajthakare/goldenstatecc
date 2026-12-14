@@ -5,8 +5,9 @@ import { hashPassword } from '../../src/middleware/auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
-export default async (req: Request, context: Context) => {
+const handle = async (req: Request, context: Context) => {
   // Only allow POST
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
@@ -223,3 +224,5 @@ export default async (req: Request, context: Context) => {
     );
   }
 };
+
+export default withTelemetry('member-register', handle);

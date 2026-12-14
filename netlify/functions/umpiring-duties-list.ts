@@ -5,6 +5,7 @@ import { getJSONWithRetry, blobStore, mapLimit, readJSON, todayString } from './
 import { json, loadDuties } from './_umpiring';
 import { dutySummary } from '../../src/utils/umpiring';
 import type { Fixture, FixtureAvailability } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Umpiring duties for a season, for Admin → Umpiring.
@@ -16,7 +17,7 @@ import type { Fixture, FixtureAvailability } from '../../src/types/player';
  *   busy: Record<date, Record<playerId, string>>   // our matches on upcoming duty dates
  * }
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) return json(401, { error: 'Unauthorized' });
@@ -65,3 +66,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Failed to load umpiring duties' });
   }
 };
+
+export const handler = withTelemetry('umpiring-duties-list', handle);

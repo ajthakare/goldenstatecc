@@ -4,6 +4,7 @@ import { sessionFromHeaders, hashPassword } from '../../src/middleware/auth';
 import { isCurrentSuperAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Generate a random temporary password
@@ -39,7 +40,7 @@ function generateTemporaryPassword(length: number = 10): string {
  * Requires: Valid super admin session
  * Returns: Temporary password
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -191,3 +192,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('password-reset-complete', handle);

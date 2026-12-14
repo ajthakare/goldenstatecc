@@ -14,6 +14,7 @@ import {
   parseJsonBody,
   updateSeasonFinanceDoc,
 } from './_finance';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 function parseFiniteNonNegativeNumber(raw: unknown, fieldName: string): number {
   if (raw === null || raw === undefined || raw === '') return 0;
@@ -31,7 +32,7 @@ function parseFiniteNonNegativeNumber(raw: unknown, fieldName: string): number {
  *   - { seasonId, action: 'save', items, expectedSponsorshipCents, carryForwardOffsetCents }
  *   - { seasonId, action: 'clone', sourceSeasonId }
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   if (event.httpMethod !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
@@ -213,3 +214,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     return jsonResponse(/closed|required|invalid/i.test(msg) ? 400 : 500, { error: msg });
   }
 };
+
+export const handler = withTelemetry('finance-budget-save', handle);

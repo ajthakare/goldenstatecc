@@ -9,6 +9,7 @@ import {
   validatePracticeSettings,
   type PracticeSettings,
 } from '../../src/utils/practiceSlots';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Practice settings the Saturday job creates sessions from (admin only).
@@ -16,7 +17,7 @@ import {
  * POST /.netlify/functions/practice-settings  Body: { wednesdayNets, singleSession, slots, slotCapacity, fridayField }
  * Changes apply to sessions created from the next Saturday run; existing sessions are untouched.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'GET' && event.httpMethod !== 'POST') {
     return { statusCode: 405, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -92,3 +93,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     };
   }
 };
+
+export const handler = withTelemetry('practice-settings', handle);

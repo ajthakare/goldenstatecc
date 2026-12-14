@@ -1,6 +1,7 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 interface NetlifySubmission {
   id: string;
@@ -25,7 +26,7 @@ interface NetlifySubmission {
  * Requires: Valid admin session
  * Returns: Array of submissions
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -169,3 +170,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('get-submissions', handle);

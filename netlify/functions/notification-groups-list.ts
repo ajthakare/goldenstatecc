@@ -7,6 +7,7 @@ import {
   loadNotificationGroups,
   loadRoleTemplates,
 } from './_notification-groups';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -16,7 +17,7 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
  * GET /.netlify/functions/notification-groups-list
  * Requires: admin or super_admin
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'GET') {
     return { statusCode: 405, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -60,3 +61,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     };
   }
 };
+
+export const handler = withTelemetry('notification-groups-list', handle);

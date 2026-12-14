@@ -2,6 +2,7 @@ import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { currentRole } from './_admin-auth';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List all admin users (without password hashes)
@@ -9,7 +10,7 @@ import { currentRole } from './_admin-auth';
  * Requires: Valid admin session
  * Returns: Array of admin users
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -100,3 +101,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('admin-users-list', handle);

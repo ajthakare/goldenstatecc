@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { emptyAdvancedBlock, teamKey, type AdvancedBlock } from './_advanced-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * CONSOLIDATED STATISTICS ENDPOINT - Single call for all tabs
@@ -19,7 +20,7 @@ import { emptyAdvancedBlock, teamKey, type AdvancedBlock } from './_advanced-sta
  * Requires: Valid admin session
  * Returns: Complete statistics object (~150KB)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -183,3 +184,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('statistics-all', handle);

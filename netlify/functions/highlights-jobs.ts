@@ -3,6 +3,7 @@ import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { getHighlightsAccess } from './_admin-auth';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const DEFAULT_REPO = 'kchetan/cricket-highlights';
 const DEFAULT_WORKFLOW = 'render-reel.yml';
@@ -891,7 +892,7 @@ async function handleDelete(event: HandlerEvent, actor: string) {
  * - POST   /.netlify/functions/highlights-jobs
  * - DELETE /.netlify/functions/highlights-jobs?artifactId=<id>
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   const method = (event.httpMethod || '').toUpperCase();
   if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') {
     return jsonResponse(405, { error: 'Method not allowed.' });
@@ -914,3 +915,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
   if (method === 'POST') return handlePost(event, requesterName, actor);
   return handleDelete(event, actor);
 };
+
+export const handler = withTelemetry('highlights-jobs', handle);

@@ -4,6 +4,7 @@ import { isCurrentAdmin, isCurrentMember } from './_admin-auth';
 import { buildFeed, clubFeedCacheHeaders } from '../../src/utils/feed';
 import { feedPlayers, loadFeedSources } from './_club-feed';
 import { todayString } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Club feed built live: results, Player of the Match, milestones, new badges,
@@ -25,7 +26,7 @@ import { todayString } from './_profile-stats';
  * Results/POTM/upcoming are read live from fixtures, so they appear as soon as
  * an admin enters them. Milestones and badges refresh with the profile stats.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     const signedIn = !!(session && (await isCurrentMember(session)));
@@ -64,3 +65,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to load club feed' }) };
   }
 };
+
+export const handler = withTelemetry('club-feed-get', handle);

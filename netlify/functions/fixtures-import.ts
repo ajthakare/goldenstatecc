@@ -8,6 +8,7 @@ import type { Fixture, Season, ImportResult } from '../../src/types/player';
 import { randomUUID } from 'crypto';
 import Papa from 'papaparse';
 import { parseScheduleDate } from '../../src/utils/umpiring';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Bulk import fixtures from CSV
@@ -16,7 +17,7 @@ import { parseScheduleDate } from '../../src/utils/umpiring';
  * Body: { seasonId, csvData }
  * Returns: ImportResult { created, updated, errors }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -268,3 +269,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('fixtures-import', handle);

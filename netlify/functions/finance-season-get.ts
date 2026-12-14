@@ -16,13 +16,14 @@ import {
   loadSeasonClubContext,
   loadSeasonsList,
 } from './_finance';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Hydrate the complete /admin/finance workspace for a season in one parallelized call.
  * GET /.netlify/functions/finance-season-get?seasonId=<optional>
  * Access: Super Admin OR Admin with Treasurer club role.
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   if (event.httpMethod !== 'GET') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
@@ -148,3 +149,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     });
   }
 };
+
+export const handler = withTelemetry('finance-season-get', handle);

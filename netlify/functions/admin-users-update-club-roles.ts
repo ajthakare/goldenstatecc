@@ -4,6 +4,7 @@ import { CLUB_ROLES, type ClubRole } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update a user's multi-select club / governance roles (e.g. President, Treasurer, BOD).
@@ -11,7 +12,7 @@ import { readPlayersForUpdate, writePlayers } from './_players-store';
  * Body: { username?: string, playerId?: string, clubRoles: ClubRole[] }
  * Requires: Super admin session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   _context: HandlerContext
 ) => {
@@ -154,3 +155,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('admin-users-update-club-roles', handle);

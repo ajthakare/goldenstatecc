@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { TeamStatisticsSummary, SeasonStatisticsSummary } from '../../src/types/player';
 import Papa from 'papaparse';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Export statistics to CSV
@@ -11,7 +12,7 @@ import Papa from 'papaparse';
  * Requires: Valid admin session
  * Returns: CSV file
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -174,3 +175,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('statistics-export', handle);

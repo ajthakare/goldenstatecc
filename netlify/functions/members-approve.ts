@@ -6,6 +6,7 @@ import { isCurrentSuperAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Approve member registration (super admin only)
@@ -14,7 +15,7 @@ import { readPlayersForUpdate, writePlayers } from './_players-store';
  * - If createNew: true, creates a new player from registration
  * - If createNew: false/undefined, updates existing player (requires targetPlayerId)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -210,3 +211,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('members-approve', handle);

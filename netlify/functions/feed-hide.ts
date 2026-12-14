@@ -4,6 +4,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { loadHiddenPosts } from './_profile-stats';
 import { setStoredFeedHidden, updateHiddenPosts } from './_club-feed';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Hide or unhide a Club Feed post
@@ -16,7 +17,7 @@ import { setStoredFeedHidden, updateHiddenPosts } from './_club-feed';
  * keeps it out of every rebuild, and the stored feed /feed reads is updated
  * straight away rather than at the next 6-hourly rebuild.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) {
@@ -90,3 +91,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to update the feed' }) };
   }
 };
+
+export const handler = withTelemetry('feed-hide', handle);

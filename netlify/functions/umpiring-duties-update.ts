@@ -6,6 +6,7 @@ import { loadPlayers } from './_profile-stats';
 import { json, loadDuties, loadSeason, notifyNewAssignments, saveDuties } from './_umpiring';
 import { clubUmpireIds, dutyFieldsFromBody } from '../../src/utils/umpiring';
 import type { UmpiringDuty } from '../../src/types/umpiring';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update an umpiring duty: schedule details, umpire assignments, or the
@@ -16,7 +17,7 @@ import type { UmpiringDuty } from '../../src/types/umpiring';
  * Body: { seasonId, id, ...same fields as create, cancelled? }
  * Club players newly assigned to an upcoming duty get a push notification.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) return json(401, { error: 'Unauthorized' });
@@ -79,3 +80,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Failed to update umpiring duty' });
   }
 };
+
+export const handler = withTelemetry('umpiring-duties-update', handle);
