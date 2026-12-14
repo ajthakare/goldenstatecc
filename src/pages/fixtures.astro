@@ -438,9 +438,9 @@ function getResultBadge(result: string): { text: string; color: string } {
         </div>
         <div class="flex flex-wrap gap-2 items-center mt-3">
             <span class="kicker mr-1">View by</span>
-            <button class="filter-btn px-4 py-2 font-semibold text-sm active" data-view="week" aria-pressed="true">Week</button>
-            <button class="filter-btn px-4 py-2 font-semibold text-sm" data-view="month" aria-pressed="false">Month</button>
-            <button class="filter-btn px-4 py-2 font-semibold text-sm" data-view="grid" aria-pressed="false">Grid</button>
+            <button class="filter-btn px-4 py-2 font-semibold text-sm active" data-view="week" data-track="fixtures.view.week" aria-pressed="true">Week</button>
+            <button class="filter-btn px-4 py-2 font-semibold text-sm" data-view="month" data-track="fixtures.view.month" aria-pressed="false">Month</button>
+            <button class="filter-btn px-4 py-2 font-semibold text-sm" data-view="grid" data-track="fixtures.view.grid" aria-pressed="false">Grid</button>
         </div>
     </div>
 

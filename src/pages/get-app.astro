@@ -29,13 +29,13 @@ const onPhone = platform !== 'other';
                 <section class="store-card" id="iphone">
                     <h2 class="store-card__title">iPhone</h2>
                     <p class="store-card__text">Free on the App Store.</p>
-                    <a href={app.appStoreUrl} class="btn btn-lg store-card__btn" rel="noopener">Download on the App Store</a>
+                    <a href={app.appStoreUrl} class="btn btn-lg store-card__btn" rel="noopener" data-track="get-app.app-store.opened">Download on the App Store</a>
                 </section>
             ) : app.androidPublic ? (
                 <section class="store-card" id="android">
                     <h2 class="store-card__title">Android</h2>
                     <p class="store-card__text">Free on Google Play.</p>
-                    <a href={app.playStoreUrl} class="btn btn-lg store-card__btn" rel="noopener">Get it on Google Play</a>
+                    <a href={app.playStoreUrl} class="btn btn-lg store-card__btn" rel="noopener" data-track="get-app.play-store.opened">Get it on Google Play</a>
                 </section>
             ) : (
                 <section class="store-card" id="android">
@@ -55,7 +55,7 @@ const onPhone = platform !== 'other';
                         </li>
                         <li>
                             <span>Install the app from Google Play. If Play says it isn't available, wait a few minutes after step 2 and try again.</span>
-                            <a href={app.playStoreUrl} class="btn btn-sm" rel="noopener">Install from Google Play</a>
+                            <a href={app.playStoreUrl} class="btn btn-sm" rel="noopener" data-track="get-app.play-store.opened">Install from Google Play</a>
                         </li>
                     </ol>
                 </section>
