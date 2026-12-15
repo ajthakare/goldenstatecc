@@ -1,4 +1,4 @@
-import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
@@ -47,7 +47,7 @@ const handle: Handler = async (
 
     // Parse request body
     const body = JSON.parse(event.body || '{}');
-    const { playerId, teamName, seasonId, isCore } = body;
+    const { playerId, teamName, seasonId, isCore, isTied } = body;
 
     // Validate required fields
     if (!playerId || !teamName || !seasonId || isCore === undefined) {
@@ -126,6 +126,9 @@ const handle: Handler = async (
       // Update existing assignment
       assignment = assignments[existingIndex];
       assignment.isCore = isCore;
+      if (typeof isTied === 'boolean') {
+        assignment.isTied = isTied;
+      }
       assignment.updatedAt = new Date().toISOString();
       assignment.updatedBy = session.username;
 
@@ -147,6 +150,7 @@ const handle: Handler = async (
         seasonId,
         seasonName: season.name,
         isCore,
+        isTied: isTied === true,
         markedCoreDate: isCore ? new Date().toISOString() : undefined,
         unmarkedCoreDate: !isCore ? new Date().toISOString() : undefined,
         createdAt: new Date().toISOString(),
@@ -165,12 +169,13 @@ const handle: Handler = async (
     const teamAssignments = assignments.filter(a => a.teamName === teamName);
     await coreStore.setJSON(teamKey, teamAssignments);
 
+    const tiedNote = typeof isTied === 'boolean' ? ` (tied: ${isTied ? 'yes' : 'no'})` : '';
     await addAuditLog(
       session.username,
       'ROSTER_UPDATE',
       isCore
-        ? `Marked ${player.firstName} ${player.lastName} as core to ${teamName} (${season.name})`
-        : `Removed ${player.firstName} ${player.lastName} from ${teamName} core roster (${season.name})`,
+        ? `Marked ${player.firstName} ${player.lastName} as core to ${teamName} (${season.name})${tiedNote}`
+        : `Removed ${player.firstName} ${player.lastName} from ${teamName} core roster (${season.name})${tiedNote}`,
       playerId,
       { entityType: 'core-roster', teamName, seasonId }
     );

@@ -46,7 +46,7 @@ if (!isAdminUser) {
     <!-- Page Header -->
     <div class="page-header">
       <h1 class="page-title">Team Roster Management</h1>
-      <p class="page-description">Mark players as core to teams for the current season</p>
+      <p class="page-description">Mark players as core, tied, captain, or vice captain for teams in the current season</p>
     </div>
 
     <!-- Selectors -->
@@ -77,6 +77,10 @@ if (!isAdminUser) {
       <div class="stat-card">
         <div class="stat-label">Core Players</div>
         <div class="stat-value stat-success" id="stat-core">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Tied Players</div>
+        <div class="stat-value stat-tied" id="stat-tied">0</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Roster Players</div>
@@ -144,13 +148,14 @@ if (!isAdminUser) {
         <table class="roster-table">
           <thead>
             <tr>
-              <th style="width: 25%;">Player Name</th>
-              <th style="width: 10%;">Role</th>
-              <th style="width: 10%; text-align: center;">In Roster</th>
-              <th style="width: 10%; text-align: center;">Core</th>
-              <th style="width: 10%; text-align: center;">Captain</th>
+              <th style="width: 23%;">Player Name</th>
+              <th style="width: 11%;">Role</th>
+              <th style="width: 9%; text-align: center;">In Roster</th>
+              <th style="width: 8%; text-align: center;">Core</th>
+              <th style="width: 8%; text-align: center;">Tied</th>
+              <th style="width: 9%; text-align: center;">Captain</th>
               <th style="width: 10%; text-align: center;">Vice Captain</th>
-              <th style="width: 25%; text-align: center;">Status</th>
+              <th style="width: 22%; text-align: center;">Status</th>
             </tr>
           </thead>
           <tbody id="players-list">
@@ -306,6 +311,10 @@ if (!isAdminUser) {
     background: #d1fae5;
   }
 
+  .roster-table tbody tr.tied {
+    background: #fffbeb;
+  }
+
   .roster-table tbody tr.captain {
     background: #fef9c3;
     border-left: 4px solid #eab308;
@@ -362,6 +371,12 @@ if (!isAdminUser) {
   .status-badge.core {
     background: #d1fae5;
     color: #065f46;
+  }
+
+  .status-badge.tied {
+    background: #f7efd8;
+    color: #7a5c12;
+    border: 1px solid #dfc47a;
   }
 
   .status-badge.captain {
@@ -448,6 +463,10 @@ if (!isAdminUser) {
 
   .stat-warning {
     color: #f59e0b;
+  }
+
+  .stat-tied {
+    color: #a9821b;
   }
 
   /* Mobile Responsive Styles */
@@ -579,10 +598,9 @@ if (!isAdminUser) {
   let seasons = [];
   let players = [];
   let coreRoster = [];
-  let corePlayerIds = new Set(); // Set of player IDs who are in the roster
   let selectedSeason = null;
   let selectedTeam = '';
-  let playerChanges = new Map(); // playerId -> { inRoster, isCore }
+  let playerChanges = new Map(); // playerId -> { inRoster, isCore, isTied, isCaptain, isViceCaptain }
   let searchQuery = '';
 
   // DOM elements
@@ -684,10 +702,6 @@ if (!isAdminUser) {
       players = await playersResponse.json();
       coreRoster = await rosterResponse.json();
 
-      console.log('Loaded players:', players.length);
-      console.log('Loaded core roster:', coreRoster);
-      console.log('Core roster player IDs:', coreRoster.map(r => r.playerId));
-
       if (players.length === 0) {
         hideLoading();
         noPlayersState.style.display = 'flex';
@@ -699,6 +713,7 @@ if (!isAdminUser) {
 
       renderRoster();
       updateStats();
+      updateActionBar();
 
       hideLoading();
       statsGrid.style.display = 'grid';
@@ -711,11 +726,37 @@ if (!isAdminUser) {
     }
   }
 
-  function renderRoster() {
-    // Update corePlayerIds set from current roster
-    corePlayerIds = new Set(coreRoster.map((r) => r.playerId));
-    console.log('Rendering roster, corePlayerIds:', Array.from(corePlayerIds));
+  function getOriginalState(playerId) {
+    const rosterRecord = coreRoster.find(r => r.playerId === playerId);
+    return {
+      inRoster: Boolean(rosterRecord),
+      isCore: Boolean(rosterRecord?.isCore),
+      isTied: Boolean(rosterRecord?.isTied),
+      isCaptain: Boolean(rosterRecord?.isCaptain),
+      isViceCaptain: Boolean(rosterRecord?.isViceCaptain),
+    };
+  }
 
+  function getCurrentState(playerId) {
+    return playerChanges.get(playerId) || getOriginalState(playerId);
+  }
+
+  function setPlayerState(playerId, next) {
+    const orig = getOriginalState(playerId);
+    if (
+      next.inRoster === orig.inRoster &&
+      next.isCore === orig.isCore &&
+      next.isTied === orig.isTied &&
+      next.isCaptain === orig.isCaptain &&
+      next.isViceCaptain === orig.isViceCaptain
+    ) {
+      playerChanges.delete(playerId);
+    } else {
+      playerChanges.set(playerId, next);
+    }
+  }
+
+  function renderRoster() {
     // Filter players by search query
     const filteredPlayers = players.filter((p) => {
       if (!searchQuery) return true;
@@ -729,31 +770,15 @@ if (!isAdminUser) {
 
     playersList.innerHTML = filteredPlayers
       .map((player) => {
-        // Get original values from roster
-        const rosterRecord = coreRoster.find(r => r.playerId === player.id);
-        const originalInRoster = corePlayerIds.has(player.id);
-        const originalIsCore = rosterRecord?.isCore || false;
-        const originalIsCaptain = rosterRecord?.isCaptain || false;
-        const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-        // Check if player has any changes
-        const changes = playerChanges.get(player.id) || {
-          inRoster: originalInRoster,
-          isCore: originalIsCore,
-          isCaptain: originalIsCaptain,
-          isViceCaptain: originalIsViceCaptain
-        };
-
-        const inRoster = changes.inRoster;
-        const isCore = changes.isCore;
-        const isCaptain = changes.isCaptain;
-        const isViceCaptain = changes.isViceCaptain;
+        const current = getCurrentState(player.id);
+        const { inRoster, isCore, isTied, isCaptain, isViceCaptain } = current;
         const hasChanged = playerChanges.has(player.id);
 
         let rowClass = '';
         if (isCaptain) rowClass = 'captain';
         else if (isViceCaptain) rowClass = 'vice-captain';
         else if (isCore) rowClass = 'core';
+        else if (isTied) rowClass = 'tied';
         else if (inRoster) rowClass = 'in-roster';
         if (hasChanged) rowClass += ' changed';
 
@@ -761,7 +786,8 @@ if (!isAdminUser) {
         if (isCaptain) statusBadges.push('<span class="status-badge captain">CAPTAIN</span>');
         if (isViceCaptain) statusBadges.push('<span class="status-badge vice-captain">VICE CAPTAIN</span>');
         if (isCore) statusBadges.push('<span class="status-badge core">CORE</span>');
-        if (!isCaptain && !isViceCaptain && !isCore && inRoster) statusBadges.push('<span class="status-badge in-roster">IN ROSTER</span>');
+        if (isTied) statusBadges.push('<span class="status-badge tied">TIED</span>');
+        if (!isCaptain && !isViceCaptain && !isCore && !isTied && inRoster) statusBadges.push('<span class="status-badge in-roster">IN ROSTER</span>');
         if (hasChanged && statusBadges.length === 0) statusBadges.push('<span class="status-badge changed">CHANGED</span>');
 
         const playerName = escapeHtml(player.firstName) + ' ' + escapeHtml(player.lastName);
@@ -780,6 +806,11 @@ if (!isAdminUser) {
             (!inRoster ? 'disabled' : '') + ' onchange="toggleCore(\'' + player.id + '\')" />' +
           '</td>' +
           '<td class="center">' +
+            '<input type="checkbox" id="tied-' + player.id + '" ' +
+            (isTied ? 'checked' : '') + ' ' +
+            (!inRoster ? 'disabled' : '') + ' onchange="toggleTied(\'' + player.id + '\')" />' +
+          '</td>' +
+          '<td class="center">' +
             '<input type="radio" name="captain" id="captain-' + player.id + '" ' +
             (isCaptain ? 'checked' : '') + ' ' +
             (!inRoster ? 'disabled' : '') + ' onchange="toggleCaptain(\'' + player.id + '\')" />' +
@@ -796,51 +827,17 @@ if (!isAdminUser) {
   }
 
   window.toggleRoster = (playerId) => {
-    const rosterRecord = coreRoster.find(r => r.playerId === playerId);
-    const originalInRoster = corePlayerIds.has(playerId);
-    const originalIsCore = rosterRecord?.isCore || false;
-    const originalIsCaptain = rosterRecord?.isCaptain || false;
-    const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-    // Get current state from changes or original
-    const current = playerChanges.get(playerId) || {
-      inRoster: originalInRoster,
-      isCore: originalIsCore,
-      isCaptain: originalIsCaptain,
-      isViceCaptain: originalIsViceCaptain
-    };
+    const current = getCurrentState(playerId);
     const newInRoster = !current.inRoster;
 
-    // If removing from roster, also remove all other flags
-    const newIsCore = newInRoster ? current.isCore : false;
-    const newIsCaptain = newInRoster ? current.isCaptain : false;
-    const newIsViceCaptain = newInRoster ? current.isViceCaptain : false;
-
-    console.log('Toggle roster for player:', playerId, {
-      originalInRoster,
-      newInRoster,
-      originalIsCore,
-      newIsCore,
-      originalIsCaptain,
-      newIsCaptain,
-      originalIsViceCaptain,
-      newIsViceCaptain
+    // If removing from roster, also clear all other flags
+    setPlayerState(playerId, {
+      inRoster: newInRoster,
+      isCore: newInRoster ? current.isCore : false,
+      isTied: newInRoster ? current.isTied : false,
+      isCaptain: newInRoster ? current.isCaptain : false,
+      isViceCaptain: newInRoster ? current.isViceCaptain : false,
     });
-
-    // Only track if different from original
-    if (newInRoster === originalInRoster && newIsCore === originalIsCore &&
-        newIsCaptain === originalIsCaptain && newIsViceCaptain === originalIsViceCaptain) {
-      playerChanges.delete(playerId);
-      console.log('No change detected, removing from playerChanges');
-    } else {
-      playerChanges.set(playerId, {
-        inRoster: newInRoster,
-        isCore: newIsCore,
-        isCaptain: newIsCaptain,
-        isViceCaptain: newIsViceCaptain
-      });
-      console.log('Change detected, added to playerChanges. Total changes:', playerChanges.size);
-    }
 
     renderRoster();
     updateStats();
@@ -848,33 +845,27 @@ if (!isAdminUser) {
   };
 
   window.toggleCore = (playerId) => {
-    const rosterRecord = coreRoster.find(r => r.playerId === playerId);
-    const originalInRoster = corePlayerIds.has(playerId);
-    const originalIsCore = rosterRecord?.isCore || false;
-    const originalIsCaptain = rosterRecord?.isCaptain || false;
-    const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-    // Get current state from changes or original
-    const current = playerChanges.get(playerId) || {
-      inRoster: originalInRoster,
-      isCore: originalIsCore,
-      isCaptain: originalIsCaptain,
-      isViceCaptain: originalIsViceCaptain
-    };
+    const current = getCurrentState(playerId);
     const newIsCore = !current.isCore;
 
-    // Only track if different from original
-    if (current.inRoster === originalInRoster && newIsCore === originalIsCore &&
-        current.isCaptain === originalIsCaptain && current.isViceCaptain === originalIsViceCaptain) {
-      playerChanges.delete(playerId);
-    } else {
-      playerChanges.set(playerId, {
-        inRoster: current.inRoster,
-        isCore: newIsCore,
-        isCaptain: current.isCaptain,
-        isViceCaptain: current.isViceCaptain
-      });
-    }
+    // Auto-check Tied when Core is checked; Tied remains independently editable afterwards
+    setPlayerState(playerId, {
+      ...current,
+      isCore: newIsCore,
+      isTied: newIsCore ? true : current.isTied,
+    });
+
+    renderRoster();
+    updateStats();
+    updateActionBar();
+  };
+
+  window.toggleTied = (playerId) => {
+    const current = getCurrentState(playerId);
+    setPlayerState(playerId, {
+      ...current,
+      isTied: !current.isTied,
+    });
 
     renderRoster();
     updateStats();
@@ -882,60 +873,28 @@ if (!isAdminUser) {
   };
 
   window.toggleCaptain = (playerId) => {
-    const rosterRecord = coreRoster.find(r => r.playerId === playerId);
-    const originalInRoster = corePlayerIds.has(playerId);
-    const originalIsCore = rosterRecord?.isCore || false;
-    const originalIsCaptain = rosterRecord?.isCaptain || false;
-    const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-    // Get current state from changes or original
-    const current = playerChanges.get(playerId) || {
-      inRoster: originalInRoster,
-      isCore: originalIsCore,
-      isCaptain: originalIsCaptain,
-      isViceCaptain: originalIsViceCaptain
-    };
+    const current = getCurrentState(playerId);
     const newIsCaptain = !current.isCaptain;
 
     // If setting as captain, remove captain from all other players
     if (newIsCaptain) {
       players.forEach((p) => {
         if (p.id !== playerId) {
-          const pRoster = coreRoster.find(r => r.playerId === p.id);
-          const pOriginalInRoster = corePlayerIds.has(p.id);
-          const pOriginalIsCore = pRoster?.isCore || false;
-          const pOriginalIsCaptain = pRoster?.isCaptain || false;
-          const pOriginalIsViceCaptain = pRoster?.isViceCaptain || false;
-
-          const pCurrent = playerChanges.get(p.id) || {
-            inRoster: pOriginalInRoster,
-            isCore: pOriginalIsCore,
-            isCaptain: pOriginalIsCaptain,
-            isViceCaptain: pOriginalIsViceCaptain
-          };
-
+          const pCurrent = getCurrentState(p.id);
           if (pCurrent.isCaptain) {
-            playerChanges.set(p.id, {
+            setPlayerState(p.id, {
               ...pCurrent,
-              isCaptain: false
+              isCaptain: false,
             });
           }
         }
       });
     }
 
-    // Update current player
-    if (current.inRoster === originalInRoster && current.isCore === originalIsCore &&
-        newIsCaptain === originalIsCaptain && current.isViceCaptain === originalIsViceCaptain) {
-      playerChanges.delete(playerId);
-    } else {
-      playerChanges.set(playerId, {
-        inRoster: current.inRoster,
-        isCore: current.isCore,
-        isCaptain: newIsCaptain,
-        isViceCaptain: current.isViceCaptain
-      });
-    }
+    setPlayerState(playerId, {
+      ...current,
+      isCaptain: newIsCaptain,
+    });
 
     renderRoster();
     updateStats();
@@ -943,60 +902,28 @@ if (!isAdminUser) {
   };
 
   window.toggleViceCaptain = (playerId) => {
-    const rosterRecord = coreRoster.find(r => r.playerId === playerId);
-    const originalInRoster = corePlayerIds.has(playerId);
-    const originalIsCore = rosterRecord?.isCore || false;
-    const originalIsCaptain = rosterRecord?.isCaptain || false;
-    const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-    // Get current state from changes or original
-    const current = playerChanges.get(playerId) || {
-      inRoster: originalInRoster,
-      isCore: originalIsCore,
-      isCaptain: originalIsCaptain,
-      isViceCaptain: originalIsViceCaptain
-    };
+    const current = getCurrentState(playerId);
     const newIsViceCaptain = !current.isViceCaptain;
 
     // If setting as vice captain, remove vice captain from all other players
     if (newIsViceCaptain) {
       players.forEach((p) => {
         if (p.id !== playerId) {
-          const pRoster = coreRoster.find(r => r.playerId === p.id);
-          const pOriginalInRoster = corePlayerIds.has(p.id);
-          const pOriginalIsCore = pRoster?.isCore || false;
-          const pOriginalIsCaptain = pRoster?.isCaptain || false;
-          const pOriginalIsViceCaptain = pRoster?.isViceCaptain || false;
-
-          const pCurrent = playerChanges.get(p.id) || {
-            inRoster: pOriginalInRoster,
-            isCore: pOriginalIsCore,
-            isCaptain: pOriginalIsCaptain,
-            isViceCaptain: pOriginalIsViceCaptain
-          };
-
+          const pCurrent = getCurrentState(p.id);
           if (pCurrent.isViceCaptain) {
-            playerChanges.set(p.id, {
+            setPlayerState(p.id, {
               ...pCurrent,
-              isViceCaptain: false
+              isViceCaptain: false,
             });
           }
         }
       });
     }
 
-    // Update current player
-    if (current.inRoster === originalInRoster && current.isCore === originalIsCore &&
-        current.isCaptain === originalIsCaptain && newIsViceCaptain === originalIsViceCaptain) {
-      playerChanges.delete(playerId);
-    } else {
-      playerChanges.set(playerId, {
-        inRoster: current.inRoster,
-        isCore: current.isCore,
-        isCaptain: current.isCaptain,
-        isViceCaptain: newIsViceCaptain
-      });
-    }
+    setPlayerState(playerId, {
+      ...current,
+      isViceCaptain: newIsViceCaptain,
+    });
 
     renderRoster();
     updateStats();
@@ -1005,27 +932,18 @@ if (!isAdminUser) {
 
   function updateStats() {
     let coreCount = 0;
+    let tiedCount = 0;
     let rosterCount = 0;
 
     players.forEach((player) => {
-      const rosterRecord = coreRoster.find(r => r.playerId === player.id);
-      const originalInRoster = corePlayerIds.has(player.id);
-      const originalIsCore = rosterRecord?.isCore || false;
-      const originalIsCaptain = rosterRecord?.isCaptain || false;
-      const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-      const current = playerChanges.get(player.id) || {
-        inRoster: originalInRoster,
-        isCore: originalIsCore,
-        isCaptain: originalIsCaptain,
-        isViceCaptain: originalIsViceCaptain
-      };
-
+      const current = getCurrentState(player.id);
       if (current.inRoster) rosterCount++;
       if (current.isCore) coreCount++;
+      if (current.isTied) tiedCount++;
     });
 
     document.getElementById('stat-core').textContent = coreCount;
+    document.getElementById('stat-tied').textContent = tiedCount;
     document.getElementById('stat-available').textContent = rosterCount;
     document.getElementById('stat-changes').textContent = playerChanges.size;
   }
@@ -1043,19 +961,14 @@ if (!isAdminUser) {
   // Quick actions
   document.getElementById('select-all-btn')?.addEventListener('click', () => {
     players.forEach((player) => {
-      const rosterRecord = coreRoster.find(r => r.playerId === player.id);
-      const originalInRoster = corePlayerIds.has(player.id);
-      const originalIsCore = rosterRecord?.isCore || false;
-      const originalIsCaptain = rosterRecord?.isCaptain || false;
-      const originalIsViceCaptain = rosterRecord?.isViceCaptain || false;
-
-      // Add to roster if not already
-      if (!originalInRoster) {
-        playerChanges.set(player.id, {
+      const current = getCurrentState(player.id);
+      if (!current.inRoster) {
+        setPlayerState(player.id, {
           inRoster: true,
           isCore: false,
+          isTied: false,
           isCaptain: false,
-          isViceCaptain: false
+          isViceCaptain: false,
         });
       }
     });
@@ -1066,16 +979,14 @@ if (!isAdminUser) {
 
   document.getElementById('deselect-all-btn')?.addEventListener('click', () => {
     players.forEach((player) => {
-      const rosterRecord = coreRoster.find(r => r.playerId === player.id);
-      const originalInRoster = corePlayerIds.has(player.id);
-
-      // Remove from roster if currently in roster
-      if (originalInRoster || (playerChanges.has(player.id) && playerChanges.get(player.id).inRoster)) {
-        playerChanges.set(player.id, {
+      const current = getCurrentState(player.id);
+      if (current.inRoster) {
+        setPlayerState(player.id, {
           inRoster: false,
           isCore: false,
+          isTied: false,
           isCaptain: false,
-          isViceCaptain: false
+          isViceCaptain: false,
         });
       }
     });
@@ -1093,19 +1004,23 @@ if (!isAdminUser) {
   });
 
   // Save changes
+  let isSavingRoster = false;
   document.getElementById('save-btn')?.addEventListener('click', async () => {
-    if (playerChanges.size === 0) return;
+    if (playerChanges.size === 0 || isSavingRoster) return;
+
+    const saveBtn = document.getElementById('save-btn');
+    isSavingRoster = true;
+    if (saveBtn) saveBtn.disabled = true;
 
     try {
       const updates = Array.from(playerChanges.entries()).map(([playerId, changes]) => ({
         playerId,
         inRoster: changes.inRoster,
         isCore: changes.isCore,
+        isTied: Boolean(changes.isTied),
         isCaptain: changes.isCaptain || false,
         isViceCaptain: changes.isViceCaptain || false,
       }));
-
-      console.log('Saving roster updates:', updates);
 
       const response = await fetch('/.netlify/functions/core-roster-bulk-update', {
         method: 'POST',
@@ -1118,7 +1033,6 @@ if (!isAdminUser) {
       });
 
       const result = await response.json();
-      console.log('Save response:', result);
 
       if (!response.ok) {
         throw new Error(result.error || 'Failed to save changes');
@@ -1130,6 +1044,9 @@ if (!isAdminUser) {
     } catch (error) {
       console.error('Save error:', error);
       window.toast?.error('Error: ' + error.message);
+    } finally {
+      isSavingRoster = false;
+      if (saveBtn) saveBtn.disabled = false;
     }
   });
 

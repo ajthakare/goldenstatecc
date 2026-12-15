@@ -1,4 +1,4 @@
-import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
@@ -11,7 +11,7 @@ import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
  * Bulk update core status for multiple players
  * POST /api/core-roster-bulk-update
  * Requires: Valid admin session
- * Body: { seasonId, teamName, updates: [{ playerId, isCore }] }
+ * Body: { seasonId, teamName, updates: [{ playerId, inRoster, isCore, isTied?, isCaptain?, isViceCaptain? }] }
  * Returns: { success: true, updatedCount: number }
  */
 const handle: Handler = async (
@@ -140,7 +140,7 @@ const handle: Handler = async (
     const changeSummaries: string[] = [];
 
     for (const update of updates) {
-      const { playerId, inRoster, isCore, isCaptain, isViceCaptain } = update;
+      const { playerId, inRoster, isCore, isTied, isCaptain, isViceCaptain } = update;
 
       if (!playerId || inRoster === undefined || isCore === undefined) {
         errors.push(`Invalid update: playerId, inRoster, and isCore are required`);
@@ -185,10 +185,15 @@ const handle: Handler = async (
         }
       } else {
         // Add to roster or update existing assignment
+        let effectiveIsTied = false;
         if (existingIndex !== -1) {
           // Update existing assignment
           const assignment = assignments[existingIndex];
           assignment.isCore = isCore;
+          if (typeof isTied === 'boolean') {
+            assignment.isTied = isTied;
+          }
+          effectiveIsTied = Boolean(assignment.isTied);
           assignment.isCaptain = isCaptain || false;
           assignment.isViceCaptain = isViceCaptain || false;
           assignment.updatedAt = new Date().toISOString();
@@ -204,6 +209,7 @@ const handle: Handler = async (
           assignments[existingIndex] = assignment;
         } else {
           // Create new assignment
+          effectiveIsTied = isTied === true;
           const newAssignment: CoreRosterAssignment = {
             id: randomUUID(),
             playerId,
@@ -212,6 +218,7 @@ const handle: Handler = async (
             seasonId,
             seasonName: season.name,
             isCore,
+            isTied: effectiveIsTied,
             isCaptain: isCaptain || false,
             isViceCaptain: isViceCaptain || false,
             markedCoreDate: isCore ? new Date().toISOString() : undefined,
@@ -226,7 +233,7 @@ const handle: Handler = async (
 
         updatedCount++;
         changeSummaries.push(
-          `${player.firstName} ${player.lastName}: ${isCore ? 'core' : 'squad'}${isCaptain ? ' (C)' : ''}${isViceCaptain ? ' (VC)' : ''}`
+          `${player.firstName} ${player.lastName}: ${isCore ? 'core' : 'squad'}${effectiveIsTied ? ', tied' : ''}${isCaptain ? ' (C)' : ''}${isViceCaptain ? ' (VC)' : ''}`
         );
       }
     }

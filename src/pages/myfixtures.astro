@@ -168,6 +168,7 @@ if (!session || !isMember(session)) {
 
         const response = await fetch('/.netlify/functions/member-fixtures-list', {
           credentials: 'same-origin',
+          cache: 'no-store',
         });
 
         if (!response.ok) {
@@ -254,6 +255,16 @@ if (!session || !isMember(session)) {
         // Check if fixture is locked
         const deadline = getFixtureDeadline(fixtureDate);
         const isLocked = isFixtureLocked(fixtureDate);
+
+        // Role-gated breakdown (only true for Admins, Super Admins, and this team's C/VC)
+        const showBreakdown = fixture.showRosterBreakdown === true;
+        const totalAvail = fixture.availabilityCounts?.available ?? 0;
+        const coreTiedAvail = fixture.availabilityCounts?.coreTiedAvailable ?? 0;
+        const nonCoreTiedAvail = fixture.availabilityCounts?.nonCoreTiedAvailable ?? 0;
+        const xiTarget = 11;
+        const corePct = Math.min(100, (coreTiedAvail / xiTarget) * 100);
+        const nonCorePct = Math.min(100 - corePct, (nonCoreTiedAvail / xiTarget) * 100);
+        const xiNeeded = Math.max(0, xiTarget - totalAvail);
 
         // Match fixtures.astro card layout exactly
         card.innerHTML = `
@@ -374,12 +385,45 @@ if (!session || !isMember(session)) {
           `}
 
           <!-- Team Stats -->
+          ${showBreakdown ? `
+          <div class="border-t border-gray-200 pt-3 mt-4">
+            <div class="team-responses-header">
+              <p class="text-xs text-gray-600 font-semibold uppercase m-0">Team Responses</p>
+              <span class="team-responses-total">${totalAvail} Available</span>
+            </div>
+
+            <div class="category-count-pills">
+              <span class="category-count-pill core-tied">
+                <span class="cat-dot core-tied"></span>
+                ${coreTiedAvail} Core &amp; Tied
+              </span>
+              <span class="category-count-pill non-core-tied">
+                <span class="cat-dot non-core-tied"></span>
+                ${nonCoreTiedAvail} Non-Core Tied
+              </span>
+            </div>
+
+            <div class="xi-readiness">
+              <div class="xi-readiness-meta">
+                <span>XI Readiness (${totalAvail}/${xiTarget})</span>
+                <span class="${totalAvail >= xiTarget ? 'xi-ready' : 'xi-needed'}">
+                  ${totalAvail >= xiTarget ? '✓ Squad ready' : `${xiNeeded} more needed`}
+                </span>
+              </div>
+              <div class="xi-readiness-track" role="progressbar" aria-valuenow="${Math.min(totalAvail, xiTarget)}" aria-valuemin="0" aria-valuemax="${xiTarget}">
+                <div class="xi-bar-core" style="width: ${corePct}%;" title="Core &amp; Tied: ${coreTiedAvail}"></div>
+                <div class="xi-bar-noncore" style="width: ${nonCorePct}%;" title="Non-Core Tied: ${nonCoreTiedAvail}"></div>
+              </div>
+            </div>
+          </div>
+          ` : `
           <div class="border-t border-gray-200 pt-3 mt-4">
             <p class="text-xs text-gray-600 font-semibold mb-2 uppercase">Team Responses</p>
             <div class="flex gap-3 text-xs">
-              <span class="font-medium" style="color:#1B6B3A;">${fixture.availabilityCounts.available} Available</span>
+              <span class="font-medium" style="color:#1B6B3A;">${totalAvail} Available</span>
             </div>
           </div>
+          `}
 
           <!-- Available Players Section -->
           <div class="border-t border-gray-200 pt-3 mt-3">
@@ -388,7 +432,7 @@ if (!session || !isMember(session)) {
               onclick="toggleAvailablePlayers('${fixture.id}')"
               id="toggle-${fixture.id}"
             >
-              <span class="toggle-text">View Available Players</span>
+              <span class="toggle-text">View Available Players${showBreakdown ? ` (${totalAvail})` : ''}</span>
               <span class="toggle-icon">▼</span>
             </button>
             <div class="available-players-list" id="players-${fixture.id}" style="display: none;">
@@ -431,6 +475,9 @@ if (!session || !isMember(session)) {
 
         if (!response.ok) {
           if (response.status === 403 && data.error?.includes('locked')) {
+            btnText.style.display = 'inline';
+            btnSpinner.style.display = 'none';
+            buttons.forEach(btn => (btn as HTMLButtonElement).disabled = false);
             alert('⚠️ ' + data.error);
           } else {
             throw new Error(data.error || 'Failed to update availability');
@@ -438,29 +485,64 @@ if (!session || !isMember(session)) {
           return;
         }
 
+        // Remember any currently expanded player drawers before re-rendering
+        const expandedIds = new Set<string>();
+        fixtures.forEach(f => {
+          const el = document.getElementById(`players-${f.id}`);
+          if (el && el.style.display !== 'none') {
+            expandedIds.add(f.id);
+          }
+        });
+
         // Update local fixture data and counts
         const fixtureIndex = fixtures.findIndex(f => f.id === fixtureId);
         if (fixtureIndex !== -1) {
-          const oldAvailability = fixtures[fixtureIndex].myAvailability;
+          const target = fixtures[fixtureIndex];
+          const oldAvailability = target.myAvailability;
 
-          // Update availability counts based on change
+          let delta = 0;
           if (oldAvailability === true && available === false) {
-            // Changed from available to unavailable
-            fixtures[fixtureIndex].availabilityCounts.available -= 1;
-          } else if (oldAvailability === false && available === true) {
-            // Changed from unavailable to available
-            fixtures[fixtureIndex].availabilityCounts.available += 1;
-          } else if (oldAvailability !== true && oldAvailability !== false && available === true) {
-            // Changed from no response to available
-            fixtures[fixtureIndex].availabilityCounts.available += 1;
+            delta = -1;
+          } else if (oldAvailability !== true && available === true) {
+            delta = 1;
           }
 
-          fixtures[fixtureIndex].myAvailability = available;
-          fixtures[fixtureIndex].submittedAt = data.submittedAt;
+          if (delta !== 0) {
+            target.availabilityCounts.available = Math.max(0, (target.availabilityCounts.available || 0) + delta);
+            if (target.showRosterBreakdown) {
+              if (target.myCategory === 'coreTied') {
+                target.availabilityCounts.coreTiedAvailable = Math.max(0, (target.availabilityCounts.coreTiedAvailable || 0) + delta);
+              } else if (target.myCategory === 'nonCoreTied') {
+                target.availabilityCounts.nonCoreTiedAvailable = Math.max(0, (target.availabilityCounts.nonCoreTiedAvailable || 0) + delta);
+              }
+            }
+          }
+
+          target.myAvailability = available;
+          target.submittedAt = data.submittedAt;
         }
+
+        // Invalidate cached player list for this fixture so opening or refreshing fetches fresh data
+        playersCache.delete(fixtureId);
 
         // Re-render fixtures
         renderFixtures();
+
+        // Restore any previously expanded drawers (rendering from cache or refetching the voted fixture)
+        for (const openId of expandedIds) {
+          const toggleBtn = document.getElementById(`toggle-${openId}`);
+          const playersList = document.getElementById(`players-${openId}`);
+          if (!toggleBtn || !playersList) continue;
+
+          playersList.style.display = 'block';
+          toggleBtn.classList.add('expanded');
+
+          if (playersCache.has(openId)) {
+            renderAvailablePlayersHtml(playersList, playersCache.get(openId));
+          } else {
+            fetchAvailablePlayers(openId);
+          }
+        }
 
         // Show success message
         showToast(available ? 'Marked as available' : 'Marked as not available');
@@ -492,14 +574,82 @@ if (!session || !isMember(session)) {
       }, 2000);
     }
 
-    // Track which fixtures have loaded players
-    const loadedPlayers = new Set<string>();
+    // Cache loaded available-player payloads by fixtureId (never tracked separately
+    // from DOM state, so re-rendering cards after voting can never leave a drawer stuck on Loading...)
+    const playersCache = new Map<string, any>();
 
     // Player names link to their profile; names are user-entered, so escape them
     const escapeHtml = (s: string) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
-    const playerBadge = (p: { id?: string; name: string }, cls: string, suffix = '') => p.id
-      ? `<a href="/players/${encodeURIComponent(p.id)}" class="player-name-badge ${cls}">${escapeHtml(p.name)}${suffix}</a>`
-      : `<span class="player-name-badge ${cls}">${escapeHtml(p.name)}${suffix}</span>`;
+    const playerBadge = (
+      p: { id?: string; name: string; isCaptain?: boolean; isViceCaptain?: boolean; isMe?: boolean },
+      cls: string,
+      showMeta = false
+    ) => {
+      const meTag = showMeta && p.isMe ? ' <span class="player-me-tag">(You)</span>' : '';
+      const roleTag = showMeta
+        ? p.isCaptain
+          ? '<span class="player-role-pill captain">C</span>'
+          : p.isViceCaptain
+          ? '<span class="player-role-pill vice-captain">VC</span>'
+          : ''
+        : '';
+      const fullCls = `player-name-badge ${cls}${showMeta && p.isMe ? ' is-me' : ''}`;
+      return p.id
+        ? `<a href="/players/${encodeURIComponent(p.id)}" class="${fullCls}">${escapeHtml(p.name)}${meTag}${roleTag}</a>`
+        : `<span class="${fullCls}">${escapeHtml(p.name)}${meTag}${roleTag}</span>`;
+    };
+
+    function renderAvailablePlayersHtml(playersList: HTMLElement, data: any) {
+      if (!data || data.totalAvailable === 0) {
+        playersList.innerHTML = '<div class="no-players-message">No players have marked their availability yet</div>';
+        return;
+      }
+
+      if (!data.showRosterBreakdown) {
+        playersList.innerHTML = `
+          <div class="players-section">
+            <div class="players-section-title available">✓ Available Players (${data.totalAvailable})</div>
+            <div class="player-names-list">
+              ${(data.availablePlayers || []).map((p: any) => playerBadge(p, 'available', false)).join('')}
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      const coreTiedPlayers = Array.isArray(data.coreTiedPlayers) ? data.coreTiedPlayers : [];
+      const nonCoreTiedPlayers = Array.isArray(data.nonCoreTiedPlayers) ? data.nonCoreTiedPlayers : [];
+
+      const coreChips = coreTiedPlayers.length > 0
+        ? `<div class="player-names-list">${coreTiedPlayers.map((p: any) => playerBadge(p, 'core-tied', true)).join('')}</div>`
+        : '<div class="category-empty">None available yet</div>';
+
+      const nonCoreChips = nonCoreTiedPlayers.length > 0
+        ? `<div class="player-names-list">${nonCoreTiedPlayers.map((p: any) => playerBadge(p, 'non-core-tied', true)).join('')}</div>`
+        : '<div class="category-empty">None available</div>';
+
+      playersList.innerHTML = `
+        <div class="players-section">
+          <div class="players-section-header">
+            <div class="players-section-title core-tied">
+              <span class="cat-dot core-tied"></span>
+              Core &amp; Tied (${coreTiedPlayers.length})
+            </div>
+          </div>
+          ${coreChips}
+        </div>
+        <div class="players-section-divider"></div>
+        <div class="players-section">
+          <div class="players-section-header">
+            <div class="players-section-title non-core-tied">
+              <span class="cat-dot non-core-tied"></span>
+              Non-Core Tied (${nonCoreTiedPlayers.length})
+            </div>
+          </div>
+          ${nonCoreChips}
+        </div>
+      `;
+    }
 
     async function toggleAvailablePlayers(fixtureId: string) {
       const toggleBtn = document.getElementById(`toggle-${fixtureId}`);
@@ -519,23 +669,25 @@ if (!session || !isMember(session)) {
         playersList.style.display = 'block';
         toggleBtn.classList.add('expanded');
 
-        // Fetch players if not already loaded
-        if (!loadedPlayers.has(fixtureId)) {
+        // Render cached response immediately (survives DOM re-renders) or fetch fresh data
+        if (playersCache.has(fixtureId)) {
+          renderAvailablePlayersHtml(playersList, playersCache.get(fixtureId));
+        } else {
           await fetchAvailablePlayers(fixtureId);
-          loadedPlayers.add(fixtureId);
         }
       }
     }
 
-    async function fetchAvailablePlayers(fixtureId: string) {
+    async function fetchAvailablePlayers(fixtureId: string): Promise<boolean> {
       const playersList = document.getElementById(`players-${fixtureId}`);
-      if (!playersList) return;
+      if (!playersList) return false;
 
       try {
         playersList.innerHTML = '<div class="players-loading">Loading players...</div>';
 
-        const response = await fetch(`/.netlify/functions/fixture-available-players-get?fixtureId=${fixtureId}`, {
+        const response = await fetch(`/.netlify/functions/fixture-available-players-get?fixtureId=${encodeURIComponent(fixtureId)}`, {
           credentials: 'same-origin',
+          cache: 'no-store',
         });
 
         if (!response.ok) {
@@ -543,30 +695,21 @@ if (!session || !isMember(session)) {
         }
 
         const data = await response.json();
+        playersCache.set(fixtureId, data);
 
-        // Build HTML for players list
-        let html = '';
-
-        if (data.totalAvailable === 0) {
-          html = '<div class="no-players-message">No players have marked their availability yet</div>';
-        } else {
-          // Show all available players
-          html = `
-            <div class="players-section">
-              <div class="players-section-title available">✓ Available Players (${data.totalAvailable})</div>
-              <div class="player-names-list">
-                ${data.availablePlayers.map(p => `
-                  ${playerBadge(p, 'available')}
-                `).join('')}
-              </div>
-            </div>
-          `;
+        // Re-query the DOM node in case renderFixtures() ran while the fetch was in flight
+        const currentList = document.getElementById(`players-${fixtureId}`);
+        if (currentList) {
+          renderAvailablePlayersHtml(currentList, data);
         }
-
-        playersList.innerHTML = html;
+        return true;
       } catch (error) {
         console.error('Error fetching available players:', error);
-        playersList.innerHTML = '<div class="no-players-message">Failed to load players. Please try again.</div>';
+        const currentList = document.getElementById(`players-${fixtureId}`);
+        if (currentList) {
+          currentList.innerHTML = '<div class="no-players-message">Failed to load players. Please try again.</div>';
+        }
+        return false;
       }
     }
 
@@ -883,6 +1026,108 @@ if (!session || !isMember(session)) {
       transform: translateY(0);
     }
 
+    /* Role-Gated Option A: Team Responses Split & XI Readiness (Admins / C / VC) */
+    .team-responses-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.5rem;
+    }
+
+    .team-responses-total {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: #111827;
+    }
+
+    .category-count-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .category-count-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem 0.625rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .category-count-pill.core-tied {
+      background: #EAF6EE;
+      border: 1px solid #9BC9AC;
+      color: #1B6B3A;
+    }
+
+    .category-count-pill.non-core-tied {
+      background: #FBF6E8;
+      border: 1px solid #DFC47A;
+      color: #7A5C12;
+    }
+
+    .cat-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .cat-dot.core-tied {
+      background: #1B6B3A;
+    }
+
+    .cat-dot.non-core-tied {
+      background: #C9A227;
+    }
+
+    .xi-readiness {
+      margin-top: 0.625rem;
+    }
+
+    .xi-readiness-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.75rem;
+      color: #6B635C;
+      margin-bottom: 0.25rem;
+    }
+
+    .xi-ready {
+      color: #1B6B3A;
+      font-weight: 600;
+    }
+
+    .xi-needed {
+      color: #8A6A15;
+      font-weight: 600;
+    }
+
+    .xi-readiness-track {
+      width: 100%;
+      height: 7px;
+      background: #E9E4DD;
+      border-radius: 9999px;
+      overflow: hidden;
+      display: flex;
+    }
+
+    .xi-bar-core {
+      background: #1B6B3A;
+      height: 100%;
+      transition: width 0.25s ease;
+    }
+
+    .xi-bar-noncore {
+      background: #C9A227;
+      height: 100%;
+      transition: width 0.25s ease;
+    }
+
     /* Available Players Section */
     .available-players-toggle {
       width: 100%;
@@ -894,7 +1139,7 @@ if (!session || !isMember(session)) {
       border: 1px solid #e5e7eb;
       border-radius: 8px;
       font-size: 0.875rem;
-      font-weight: 500;
+      font-weight: 600;
       color: #374151;
       cursor: pointer;
       transition: all 0.2s;
@@ -916,7 +1161,7 @@ if (!session || !isMember(session)) {
 
     .available-players-list {
       margin-top: 0.75rem;
-      padding: 1rem;
+      padding: 0.875rem 1rem;
       background: #f9fafb;
       border: 1px solid #e5e7eb;
       border-radius: 8px;
@@ -930,28 +1175,41 @@ if (!session || !isMember(session)) {
     }
 
     .players-section {
-      margin-bottom: 1rem;
-    }
-
-    .players-section:last-child {
       margin-bottom: 0;
     }
 
+    .players-section-divider {
+      border-top: 1px dashed #d1d5db;
+      margin: 0.875rem 0;
+    }
+
+    .players-section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.5rem;
+    }
+
     .players-section-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
       font-size: 0.75rem;
-      font-weight: 600;
+      font-weight: 700;
       text-transform: uppercase;
       color: #6b7280;
-      margin-bottom: 0.5rem;
       letter-spacing: 0.05em;
     }
 
-    .players-section-title.selected {
+    .players-section-title.selected,
+    .players-section-title.available,
+    .players-section-title.core-tied {
       color: #1B6B3A;
     }
 
-    .players-section-title.available {
-      color: #1B6B3A;
+    .players-section-title.non-core-tied {
+      color: #7A5C12;
     }
 
     .player-names-list {
@@ -972,11 +1230,13 @@ if (!session || !isMember(session)) {
     .player-name-badge {
       display: inline-flex;
       align-items: center;
-      padding: 0.375rem 0.75rem;
+      gap: 0.375rem;
+      padding: 0.375rem 0.625rem;
       background: white;
       border: 1px solid #d1d5db;
       border-radius: 6px;
-      font-size: 0.875rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
       color: #111827;
     }
 
@@ -986,10 +1246,54 @@ if (!session || !isMember(session)) {
       color: #1B6B3A;
     }
 
-    .player-name-badge.available {
+    .player-name-badge.available,
+    .player-name-badge.core-tied {
       background: #EAF6EE;
       border-color: #9BC9AC;
       color: #1B6B3A;
+    }
+
+    .player-name-badge.non-core-tied {
+      background: #FBF6E8;
+      border-color: #DFC47A;
+      color: #7A5C12;
+    }
+
+    .player-name-badge.is-me {
+      font-weight: 700;
+      box-shadow: 0 0 0 1px currentColor;
+    }
+
+    .player-me-tag {
+      opacity: 0.8;
+      font-weight: 500;
+    }
+
+    .player-role-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.0625rem 0.375rem;
+      border-radius: 4px;
+      font-size: 0.6875rem;
+      font-weight: 700;
+      color: white;
+      line-height: 1.2;
+    }
+
+    .player-role-pill.captain {
+      background: #C9A227;
+    }
+
+    .player-role-pill.vice-captain {
+      background: #8C1D18;
+    }
+
+    .category-empty {
+      font-size: 0.8125rem;
+      color: #9ca3af;
+      font-style: italic;
+      padding: 0.25rem 0;
     }
 
     .no-players-message {

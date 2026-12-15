@@ -1,7 +1,7 @@
-import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
-import { getStore } from '@netlify/blobs';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
+import { readJSON } from './_profile-stats';
 import type { CoreRosterAssignment } from '../../src/types/player';
 import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
@@ -39,46 +39,28 @@ const handle: Handler = async (
     const seasonId = params.seasonId;
     const teamName = params.teamName;
 
-    // Get core roster from Netlify Blobs
-    const store = getStore({
-      name: 'core-roster',
-      siteID: process.env.SITE_ID || '',
-      token: process.env.NETLIFY_AUTH_TOKEN || '',
-    });
-
     let assignments: CoreRosterAssignment[] = [];
 
+    // Strong reads so recent edits from /admin/roster reflect immediately
     // If both seasonId and teamName are provided, use specific key
     if (seasonId && teamName) {
       const key = `core-roster-${seasonId}-${teamName}`;
-      const data = await store.get(key, { type: 'json' }) as CoreRosterAssignment[] | null;
+      const data = await readJSON<CoreRosterAssignment[]>('core-roster', key, { strong: true });
       assignments = data || [];
     }
     // If only seasonId is provided, get all assignments for that season
     else if (seasonId) {
       const key = `core-roster-${seasonId}`;
-      const data = await store.get(key, { type: 'json' }) as CoreRosterAssignment[] | null;
+      const data = await readJSON<CoreRosterAssignment[]>('core-roster', key, { strong: true });
       assignments = data || [];
-
-      // Filter by team if teamName is provided
-      if (teamName) {
-        assignments = assignments.filter(a => a.teamName === teamName);
-      }
     }
     // If no filters, try to get active season's roster
     else {
-      // Get active season
-      const seasonsStore = getStore({
-        name: 'seasons',
-        siteID: process.env.SITE_ID || '',
-        token: process.env.NETLIFY_AUTH_TOKEN || '',
-      });
-
-      const activeSeason = await seasonsStore.get('active-season', { type: 'json' });
+      const activeSeason = await readJSON<{ id?: string }>('seasons', 'active-season');
 
       if (activeSeason && activeSeason.id) {
         const key = `core-roster-${activeSeason.id}`;
-        const data = await store.get(key, { type: 'json' }) as CoreRosterAssignment[] | null;
+        const data = await readJSON<CoreRosterAssignment[]>('core-roster', key, { strong: true });
         assignments = data || [];
       }
     }
@@ -90,6 +72,7 @@ const handle: Handler = async (
       statusCode: 200,
       headers: {
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
       },
       body: JSON.stringify(assignments),
     };
