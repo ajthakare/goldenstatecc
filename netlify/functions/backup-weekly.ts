@@ -25,7 +25,15 @@ const STORES = [
   'notification-groups',
   'submission-metadata',
   'finance',
+  'audit-trail',
 ];
+
+/**
+ * Stores whose raw/ blobs aren't backed up (one blob per event grows without
+ * limit): only the nightly rollup's daily files and totals, which hold every
+ * event up to yesterday (see src/telemetry/server/rollup.ts).
+ */
+const ROLLUP_ONLY = new Set(['audit-trail']);
 
 const BACKUP_REPO = 'ajthakare/goldenstatecc-backups';
 
@@ -38,8 +46,9 @@ async function snapshotStore(name: string): Promise<Record<string, unknown>> {
 
   const { blobs } = await store.list();
   const data: Record<string, unknown> = {};
+  const keep = ROLLUP_ONLY.has(name) ? blobs.filter((b) => !b.key.startsWith('raw/')) : blobs;
 
-  for (const blob of blobs) {
+  for (const blob of keep) {
     try {
       data[blob.key] = await store.get(blob.key, { type: 'json' });
     } catch {

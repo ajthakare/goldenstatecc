@@ -1,0 +1,259 @@
+---
+export const prerender = false;
+
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { sessionFromHeaders } from '../../middleware/auth';
+import { isCurrentSuperAdmin } from '../../../netlify/functions/_admin-auth';
+
+// Who did what, from where, and what failed (the telemetry audit stream).
+// Super admins only, like /admin/audit-logs, which this replaces after the
+// side-by-side week. Club data: never shared outside the club.
+const session = sessionFromHeaders(Object.fromEntries(Astro.request.headers));
+if (!session) return Astro.redirect('/admin/login');
+if (!(await isCurrentSuperAdmin(session))) return Astro.redirect('/admin/availability');
+const username = session.username || '';
+---
+
+<AdminLayout title="Activity - GSCC Admin" username={username} userRole="super_admin" activePage="activity">
+  <div class="activity-page">
+    <div class="page-header">
+      <h1 class="page-title">Activity</h1>
+      <p class="page-description">Who did what on the website and apps, from which device, and what failed. Changes, sign-ins and errors; page visits are on Insights (coming later).</p>
+    </div>
+
+    <div class="card filters">
+      <div class="filter-row">
+        <label class="form-group">
+          <span class="form-label">From</span>
+          <input type="date" id="from" class="form-input" />
+        </label>
+        <label class="form-group">
+          <span class="form-label">To</span>
+          <input type="date" id="to" class="form-input" />
+        </label>
+        <button id="load" class="btn-primary" type="button">Load</button>
+      </div>
+      <div class="filter-row">
+        <label class="form-group">
+          <span class="form-label">Who (did it, or it was about)</span>
+          <select id="who" class="form-select"><option value="">Everyone</option></select>
+        </label>
+        <label class="form-group">
+          <span class="form-label">Area</span>
+          <select id="area" class="form-select"><option value="">All areas</option></select>
+        </label>
+        <label class="form-group">
+          <span class="form-label">Result</span>
+          <select id="outcome" class="form-select">
+            <option value="">All</option>
+            <option value="ok">Worked</option>
+            <option value="problems">Problems only</option>
+            <option value="error">Error</option>
+            <option value="denied">Refused</option>
+            <option value="invalid">Invalid input</option>
+          </select>
+        </label>
+        <label class="form-group">
+          <span class="form-label">Device</span>
+          <select id="channel" class="form-select"><option value="">All</option></select>
+        </label>
+        <label class="form-group grow">
+          <span class="form-label">Search</span>
+          <input type="search" id="search" class="form-input" placeholder="Name, action, page…" />
+        </label>
+      </div>
+    </div>
+
+    <div class="stats-grid" id="stats" hidden>
+      <div class="stat-card"><div class="stat-label">Events</div><div class="stat-value" id="stat-events">0</div></div>
+      <div class="stat-card"><div class="stat-label">People</div><div class="stat-value" id="stat-people">0</div></div>
+      <div class="stat-card"><div class="stat-label">Sign-ins</div><div class="stat-value" id="stat-logins">0</div></div>
+      <div class="stat-card"><div class="stat-label">Problems</div><div class="stat-value" id="stat-problems">0</div></div>
+    </div>
+
+    <div id="state" class="state-container"><div class="spinner"></div><p class="state-text">Loading activity…</p></div>
+
+    <div id="results" class="card" hidden>
+      <p class="result-note" id="result-note"></p>
+      <div class="table-container">
+        <table class="data-table activity-table">
+          <thead>
+            <tr><th>When</th><th>Who</th><th>What</th><th>Result</th><th>Where</th><th>Device</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</AdminLayout>
+
+<style>
+  .filters { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .filter-row .form-group { margin: 0; min-width: 140px; }
+  .filter-row .grow { flex: 1; min-width: 200px; }
+  .result-note { color: #6b6460; font-size: 13px; margin: 0 0 12px; }
+  .activity-table td { vertical-align: top; font-size: 14px; }
+  .activity-table .when { white-space: nowrap; color: #6b6460; }
+  .activity-table .what-name { font-weight: 600; }
+  .activity-table .what-detail { color: #6b6460; font-size: 13px; margin-top: 2px; word-break: break-word; }
+  .activity-table .device { white-space: nowrap; color: #6b6460; font-size: 13px; }
+  .activity-table tr.day-row td { background: #FAF7F2; font-weight: 700; font-size: 13px; color: #1A1614; }
+  .activity-table tr.event-row { cursor: pointer; }
+  .activity-table tr.details-row td { background: #FAF7F2; }
+  .activity-table pre { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .pill-ok { background: #E7F3EA; color: #23663A; }
+  .pill-error { background: #FBE7E6; color: #8C1D18; }
+  .pill-denied { background: #FFF3D6; color: #7A5A00; }
+  .pill-invalid { background: #EEEAF6; color: #4B3A7A; }
+</style>
+
+<script>
+  type Ev = {
+    id: string; ts: string; event: string; outcome?: string; fn?: string;
+    actor: { id: string; role: string } | null;
+    client: { channel: string; form: string; os: string; appVersion?: string };
+    page?: string; target?: { type: string; id: string };
+    props?: Record<string, string | number | boolean>;
+  };
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const fromEl = $<HTMLInputElement>('from'), toEl = $<HTMLInputElement>('to');
+  const whoEl = $<HTMLSelectElement>('who'), areaEl = $<HTMLSelectElement>('area');
+  const outcomeEl = $<HTMLSelectElement>('outcome'), channelEl = $<HTMLSelectElement>('channel');
+  const searchEl = $<HTMLInputElement>('search');
+  const rowsEl = $('rows'), stateEl = $('state'), resultsEl = $('results'), statsEl = $('stats');
+
+  let events: Ev[] = [];
+  let players: Record<string, string> = {};
+  let truncated = false;
+
+  const CHANNEL_LABEL: Record<string, string> = {
+    web: 'Website', 'pwa-player': 'Player web app', 'pwa-admin': 'Admin web app',
+    ios: 'iPhone app', android: 'Android app', server: 'Server', unknown: 'Unknown',
+  };
+  const OS_LABEL: Record<string, string> = { ios: 'iOS', android: 'Android', mac: 'Mac', windows: 'Windows', linux: 'Linux', other: '' };
+  const OUTCOME_LABEL: Record<string, string> = { ok: 'Worked', error: 'Error', denied: 'Refused', invalid: 'Invalid' };
+
+  const pacificDay = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const dayLabel = (ts: string) =>
+    new Date(ts).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', month: 'short', day: 'numeric' });
+  const timeLabel = (ts: string) =>
+    new Date(ts).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' });
+
+  const area = (e: Ev) => e.event.split('.')[0];
+  const areaLabel = (a: string) => a.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const who = (e: Ev) => (e.actor ? players[e.actor.id] || e.actor.id : 'Visitor');
+  const what = (e: Ev) => {
+    const [, object, verb] = e.event.split('.');
+    return `${areaLabel(area(e))}: ${(object || '').replace(/-/g, ' ')} ${(verb || '').replace(/-/g, ' ')}`.trim();
+  };
+  const detail = (e: Ev) => {
+    const p = e.props || {};
+    if (e.event === 'api.request.failed') return `${e.fn || ''} · ${p.method || ''} ${p.status || ''}${p.error ? ` · ${p.error}` : ''}`;
+    if (e.event === 'auth.login.failed') return `${p.reason === 'locked' ? 'Locked out' : p.reason === 'blocked' ? 'Account not active' : 'Wrong email or password'}${e.target?.type === 'player' ? ` · ${players[e.target.id] || e.target.id}` : ''}`;
+    if (typeof p.summary === 'string') return p.summary;
+    return e.target ? `${e.target.type} ${players[e.target.id] || e.target.id}` : '';
+  };
+  const device = (e: Ev) => {
+    const c = e.client || ({} as Ev['client']);
+    const os = OS_LABEL[c.os] || '';
+    return [CHANNEL_LABEL[c.channel] || c.channel, c.channel === 'ios' || c.channel === 'android' ? c.appVersion : os].filter(Boolean).join(' · ');
+  };
+  const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+  function fillSelect(el: HTMLSelectElement, values: [string, string][], first: string) {
+    const keep = el.value;
+    el.innerHTML = `<option value="">${first}</option>` + values.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+    if (values.some(([v]) => v === keep)) el.value = keep;
+  }
+
+  function filtered(): Ev[] {
+    const q = searchEl.value.trim().toLowerCase();
+    return events.filter((e) => {
+      if (whoEl.value && (e.actor?.id || '') !== whoEl.value && e.target?.id !== whoEl.value) return false;
+      if (areaEl.value && area(e) !== areaEl.value) return false;
+      const outcome = e.outcome || 'ok';
+      if (outcomeEl.value === 'problems' ? outcome === 'ok' : outcomeEl.value && outcome !== outcomeEl.value) return false;
+      if (channelEl.value && e.client?.channel !== channelEl.value) return false;
+      if (q && ![who(e), what(e), detail(e), e.page, e.event].join(' ').toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function render() {
+    const list = filtered();
+    const people = new Set(list.filter((e) => e.actor).map((e) => e.actor!.id));
+    $('stat-events').textContent = String(list.length);
+    $('stat-people').textContent = String(people.size);
+    $('stat-logins').textContent = String(list.filter((e) => e.event === 'auth.login.succeeded').length);
+    $('stat-problems').textContent = String(list.filter((e) => e.outcome && e.outcome !== 'ok').length);
+    $('result-note').textContent = list.length
+      ? `${list.length} of ${events.length} events, newest first. Times are Pacific. Tap a row for details.${truncated ? ' Only the newest events are shown: pick fewer days to see the rest.' : ''}`
+      : 'Nothing matches these filters.';
+
+    let lastDay = '';
+    rowsEl.innerHTML = list.map((e) => {
+      const day = dayLabel(e.ts);
+      const header = day !== lastDay ? `<tr class="day-row"><td colspan="6">${esc(day)}</td></tr>` : '';
+      lastDay = day;
+      const outcome = e.outcome || 'ok';
+      return header + `<tr class="event-row" data-id="${esc(e.id)}">
+        <td class="when">${esc(timeLabel(e.ts))}</td>
+        <td>${esc(who(e))}</td>
+        <td><div class="what-name">${esc(what(e))}</div><div class="what-detail">${esc(detail(e))}</div></td>
+        <td><span class="pill pill-${esc(outcome)}">${esc(OUTCOME_LABEL[outcome] || outcome)}</span></td>
+        <td>${esc(e.page || '')}</td>
+        <td class="device">${esc(device(e))}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  rowsEl.addEventListener('click', (ev) => {
+    const row = (ev.target as HTMLElement).closest('tr.event-row') as HTMLTableRowElement | null;
+    if (!row) return;
+    const next = row.nextElementSibling;
+    if (next?.classList.contains('details-row')) return next.remove();
+    const e = events.find((x) => x.id === row.dataset.id);
+    if (!e) return;
+    const info = { event: e.event, outcome: e.outcome, function: e.fn, actor: e.actor && { ...e.actor, name: players[e.actor.id] }, target: e.target, page: e.page, client: e.client, props: e.props, at: e.ts };
+    row.insertAdjacentHTML('afterend', `<tr class="details-row"><td colspan="6"><pre>${esc(JSON.stringify(info, null, 2))}</pre></td></tr>`);
+  });
+
+  async function load() {
+    stateEl.hidden = false;
+    stateEl.innerHTML = '<div class="spinner"></div><p class="state-text">Loading activity…</p>';
+    resultsEl.hidden = true;
+    statsEl.hidden = true;
+    try {
+      const res = await fetch(`/.netlify/functions/activity-list?from=${fromEl.value}&to=${toEl.value}`, { credentials: 'same-origin' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load activity');
+      events = data.events;
+      players = data.players;
+      truncated = data.truncated;
+
+      const people = [...new Set(events.flatMap((e) => [e.actor?.id, e.target?.type === 'player' ? e.target.id : undefined]).filter(Boolean) as string[])];
+      fillSelect(whoEl, people.map((id) => [id, players[id] || id] as [string, string]).sort((a, b) => a[1].localeCompare(b[1])), 'Everyone');
+      fillSelect(areaEl, [...new Set(events.map(area))].sort().map((a) => [a, areaLabel(a)]), 'All areas');
+      fillSelect(channelEl, [...new Set(events.map((e) => e.client?.channel).filter(Boolean))].map((c) => [c, CHANNEL_LABEL[c] || c]), 'All');
+
+      stateEl.hidden = true;
+      resultsEl.hidden = false;
+      statsEl.hidden = false;
+      render();
+    } catch (error) {
+      stateEl.innerHTML = `<p class="state-text">${esc(error instanceof Error ? error.message : error)}</p>`;
+    }
+  }
+
+  const today = pacificDay(new Date());
+  toEl.value = today;
+  fromEl.value = pacificDay(new Date(Date.now() - 6 * 86_400_000));
+  $('load').addEventListener('click', load);
+  for (const el of [whoEl, areaEl, outcomeEl, channelEl]) el.addEventListener('change', render);
+  searchEl.addEventListener('input', render);
+  load();
+</script>
