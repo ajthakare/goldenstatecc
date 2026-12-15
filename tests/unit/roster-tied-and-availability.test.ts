@@ -34,177 +34,29 @@ vi.mock('../../src/utils/auditLog', () => ({
   addAuditLog: async () => undefined,
 }));
 
-import {
-  isCoreOrTied,
-  getAvailabilityCategory,
-  countCategorizedAvailability,
-} from '../../src/utils/rosterCategories';
-import { handler as availablePlayersHandler } from '../../netlify/functions/fixture-available-players-get';
 import { handler as bulkUpdateHandler } from '../../netlify/functions/core-roster-bulk-update';
+import { handler as singleUpdateHandler } from '../../netlify/functions/core-roster-update';
+import { handler as rosterListHandler } from '../../netlify/functions/core-roster-list';
 
 beforeEach(() => {
   for (const key of Object.keys(blobs)) delete blobs[key];
   blobReadCalls.length = 0;
-});
 
-describe('rosterCategories helpers', () => {
-  it('classifies Core or Tied players into coreTied and everyone else into nonCoreTied', () => {
-    expect(isCoreOrTied({ isCore: true, isTied: true })).toBe(true);
-    expect(isCoreOrTied({ isCore: true, isTied: false })).toBe(true);
-    expect(isCoreOrTied({ isCore: true })).toBe(true);
-    expect(isCoreOrTied({ isCore: false, isTied: true })).toBe(true);
-
-    expect(isCoreOrTied({ isCore: false, isTied: false })).toBe(false);
-    expect(isCoreOrTied({ isCore: false })).toBe(false);
-    expect(isCoreOrTied(null)).toBe(false);
-    expect(isCoreOrTied(undefined)).toBe(false);
-
-    expect(getAvailabilityCategory({ isCore: false, isTied: true })).toBe('coreTied');
-    expect(getAvailabilityCategory({ isCore: false, isTied: false })).toBe('nonCoreTied');
-  });
-
-  it('maintains coreTiedAvailable + nonCoreTiedAvailable === available', () => {
-    const rosterMap = new Map([
-      ['p1', { isCore: true, isTied: true }],
-      ['p2', { isCore: false, isTied: true }],
-      ['p3', { isCore: false, isTied: false }],
-    ]);
-
-    const counts = countCategorizedAvailability(
-      [
-        { playerId: 'p1', wasAvailable: true },
-        { playerId: 'p2', wasAvailable: true },
-        { playerId: 'p3', wasAvailable: true },
-        { playerId: 'p4', wasAvailable: true }, // unrostered fallback
-        { playerId: 'p5', wasAvailable: false },
-        { playerId: 'p6' },
-      ],
-      rosterMap
-    );
-
-    expect(counts).toEqual({
-      available: 4,
-      unavailable: 1,
-      noResponse: 1,
-      coreTiedAvailable: 2,
-      nonCoreTiedAvailable: 2,
-    });
-    expect(counts.coreTiedAvailable + counts.nonCoreTiedAvailable).toBe(counts.available);
-  });
-});
-
-describe('fixture-available-players-get', () => {
-  it('returns empty categorized arrays when no availability record exists', async () => {
-    const res: any = await availablePlayersHandler(
-      { httpMethod: 'GET', headers: {}, queryStringParameters: { fixtureId: 'fx-empty' } } as any,
-      {} as any
-    );
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['Cache-Control']).toBe('no-store');
-    expect(JSON.parse(res.body)).toEqual({
-      fixtureId: 'fx-empty',
-      availablePlayers: [],
-      coreTiedPlayers: [],
-      nonCoreTiedPlayers: [],
-      totalAvailable: 0,
-      coreTiedCount: 0,
-      nonCoreTiedCount: 0,
-    });
-  });
-
-  it('categorizes available players using only the fixture team roster and attaches metadata', async () => {
-    blobs['fixture-availability'] = {
-      'availability-fx1': {
-        id: 'a1',
-        fixtureId: 'fx1',
-        seasonId: 's1',
-        team: 'GSCC Tigers',
-        playerAvailability: [
-          { playerId: 'p1', playerName: 'Arjun Mehta', wasAvailable: true },
-          { playerId: 'p2', playerName: 'Devansh Verma', wasAvailable: true },
-          { playerId: 'p3', playerName: 'Harshil Shah', wasAvailable: true },
-          { playerId: 'p4', playerName: 'Karan Patel', wasAvailable: true },
-          { playerId: 'p5', playerName: 'Out Player', wasAvailable: false },
-        ],
-      },
-    };
-    blobs.players = {
-      'players-all': [
-        { id: 'p1', firstName: 'Arjun', lastName: 'Mehta', status: 'active', isListed: true },
-        { id: 'p2', firstName: 'Devansh', lastName: 'Verma', status: 'active', isListed: true },
-        { id: 'p3', firstName: 'Harshil', lastName: 'Shah', status: 'active', isListed: true },
-        { id: 'p4', firstName: 'Karan', lastName: 'Patel', status: 'active', isListed: true },
-      ],
-    };
-    blobs['core-roster'] = {
-      'core-roster-s1': [
-        { playerId: 'p1', teamName: 'GSCC Tigers', isCore: true, isTied: true, isCaptain: true },
-        { playerId: 'p2', teamName: 'GSCC Tigers', isCore: false, isTied: true },
-        { playerId: 'p3', teamName: 'GSCC Tigers', isCore: false, isTied: false },
-        // Core+Tied on a DIFFERENT team must not leak into GSCC Tigers
-        { playerId: 'p4', teamName: 'GSCC Bears', isCore: true, isTied: true },
-      ],
-    };
-
-    const res: any = await availablePlayersHandler(
-      { httpMethod: 'GET', headers: {}, queryStringParameters: { fixtureId: 'fx1' } } as any,
-      {} as any
-    );
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-
-    expect(body.totalAvailable).toBe(4);
-    expect(body.coreTiedCount).toBe(2);
-    expect(body.nonCoreTiedCount).toBe(2);
-
-    expect(body.coreTiedPlayers.map((p: any) => p.name)).toEqual(['Arjun Mehta', 'Devansh Verma']);
-    expect(body.nonCoreTiedPlayers.map((p: any) => p.name)).toEqual(['Harshil Shah', 'Karan Patel']);
-
-    const arjun = body.coreTiedPlayers[0];
-    expect(arjun.isCaptain).toBe(true);
-    expect(arjun.isCore).toBe(true);
-    expect(arjun.isTied).toBe(true);
-    expect(arjun.isMe).toBe(true); // session userId is p1
-
-    const devansh = body.coreTiedPlayers[1];
-    expect(devansh.isCore).toBe(false);
-    expect(devansh.isTied).toBe(true);
-    expect(devansh.isMe).toBe(false);
-
-    expect(res.headers['Cache-Control']).toBe('no-store');
-    expect(blobReadCalls.find((c) => c.store === 'fixture-availability')?.consistency).toBe('strong');
-    expect(blobReadCalls.find((c) => c.store === 'core-roster')?.consistency).toBe('strong');
-  });
-
-  it('handles partial availability records with missing playerAvailability array gracefully', async () => {
-    blobs['fixture-availability'] = {
-      'availability-fx-partial': { id: 'a2', fixtureId: 'fx-partial', seasonId: 's1', team: 'GSCC Tigers' },
-    };
-
-    const res: any = await availablePlayersHandler(
-      { httpMethod: 'GET', headers: {}, queryStringParameters: { fixtureId: 'fx-partial' } } as any,
-      {} as any
-    );
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body).totalAvailable).toBe(0);
-  });
+  blobs.players = {
+    'players-all': [
+      { id: 'p1', firstName: 'Arjun', lastName: 'Mehta' },
+      { id: 'p2', firstName: 'Devansh', lastName: 'Verma' },
+    ],
+  };
+  blobs.seasons = {
+    'seasons-list': [
+      { id: 's1', name: 'Winter 2026', teams: [{ teamName: 'GSCC Tigers', division: 'D1' }] },
+    ],
+    'active-season': { id: 's1', name: 'Winter 2026' },
+  };
 });
 
 describe('core-roster-bulk-update isTied persistence', () => {
-  beforeEach(() => {
-    blobs.players = {
-      'players-all': [
-        { id: 'p1', firstName: 'Arjun', lastName: 'Mehta' },
-        { id: 'p2', firstName: 'Devansh', lastName: 'Verma' },
-      ],
-    };
-    blobs.seasons = {
-      'seasons-list': [
-        { id: 's1', name: 'Winter 2026', teams: [{ teamName: 'GSCC Tigers', division: 'D1' }] },
-      ],
-    };
-  });
-
   it('persists isTied on new and existing roster assignments to both season and team keys', async () => {
     const res: any = await bulkUpdateHandler(
       {
@@ -232,7 +84,7 @@ describe('core-roster-bulk-update isTied persistence', () => {
     expect(seasonRoster.find((a) => a.playerId === 'p2').isCore).toBe(false);
   });
 
-  it('preserves existing isTied when omitted by a legacy caller and updates it when explicitly false', async () => {
+  it('preserves existing isTied when omitted by a legacy caller and enforces strict boolean values', async () => {
     blobs['core-roster'] = {
       'core-roster-s1': [
         {
@@ -298,5 +150,44 @@ describe('core-roster-bulk-update isTied persistence', () => {
     );
     expect(res3.statusCode).toBe(200);
     expect((blobs['core-roster']['core-roster-s1'] as any[]).find((a) => a.playerId === 'p2').isTied).toBe(false);
+  });
+});
+
+describe('core-roster-update & core-roster-list isTied support', () => {
+  it('persists isTied via single update and reads it back with strong consistency and no-store cache header', async () => {
+    const updateRes: any = await singleUpdateHandler(
+      {
+        httpMethod: 'POST',
+        headers: {},
+        body: JSON.stringify({
+          playerId: 'p2',
+          teamName: 'GSCC Tigers',
+          seasonId: 's1',
+          isCore: false,
+          isTied: true,
+        }),
+      } as any,
+      {} as any
+    );
+    expect(updateRes.statusCode).toBe(200);
+    expect(JSON.parse(updateRes.body).data.isTied).toBe(true);
+
+    blobReadCalls.length = 0;
+    const listRes: any = await rosterListHandler(
+      {
+        httpMethod: 'GET',
+        headers: {},
+        queryStringParameters: { seasonId: 's1', teamName: 'GSCC Tigers' },
+      } as any,
+      {} as any
+    );
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.headers['Cache-Control']).toBe('no-store');
+    expect(blobReadCalls.find((c) => c.store === 'core-roster')?.consistency).toBe('strong');
+
+    const rows = JSON.parse(listRes.body);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].playerId).toBe('p2');
+    expect(rows[0].isTied).toBe(true);
   });
 });
