@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PracticeSession, Player } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Manually add or remove players from practice session, or update extra players
@@ -11,7 +12,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
  * Body: { practiceId, playerId, playerName, action: 'add' | 'remove' | 'update-extras', extraPlayers? }
  * Requires: Admin session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -198,10 +199,12 @@ export const handler: Handler = async (
         action === 'remove' ? 'practice_player_removed' :
         'practice_extras_updated';
 
+      const verb = action === 'add' ? 'Added' : action === 'remove' ? 'Removed' : 'Updated extras for';
       await addAuditLog(
+        session.username || session.email,
         auditAction,
-        session.username,
-        session.role,
+        `${verb} ${auditDetails.playerName || playerId} ${action === 'add' ? 'to' : 'in'} practice ${practice.title} (${practice.date})`,
+        playerId,
         auditDetails
       );
     } catch (err) {
@@ -227,3 +230,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-player-manage', handle);

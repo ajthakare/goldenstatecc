@@ -5,13 +5,14 @@ import { isCurrentSuperAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Reactivate suspended member (super admin only)
  * POST /.netlify/functions/members-reactivate
  * Body: { playerId }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -110,3 +111,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('members-reactivate', handle);

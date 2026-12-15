@@ -9,6 +9,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
 import { buildRoleBasedGroups, validateGroupInput } from '../../src/utils/notificationGroups';
 import { isCurrentAdmin } from './_admin-auth';
 import { loadLiveRosterContext, updateNotificationGroups } from './_notification-groups';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -17,7 +18,7 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
  * POST /.netlify/functions/notification-groups-create
  * Requires: admin or super_admin
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -93,3 +94,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     };
   }
 };
+
+export const handler = withTelemetry('notification-groups-create', handle);

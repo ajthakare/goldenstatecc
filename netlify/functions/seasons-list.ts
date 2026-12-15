@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { Season } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List all seasons (sorted by date, active first)
@@ -10,7 +11,7 @@ import type { Season } from '../../src/types/player';
  * Requires: Valid admin session
  * Returns: Array of seasons
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -78,3 +79,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('seasons-list', handle);

@@ -23,6 +23,7 @@ import {
   resolveSeasonMeta,
   updateSeasonFinanceDoc,
 } from './_finance';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 function parseOptionalPositiveNumber(raw: unknown, fieldName: string): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -65,7 +66,7 @@ function resolveValidatedCategory(
  * Soft-Void / Restore with permanent history, and CSV batch import).
  * POST /.netlify/functions/finance-ledger-save
  */
-export const handler: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, _context: HandlerContext) => {
   if (event.httpMethod !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
@@ -638,3 +639,5 @@ export const handler: Handler = async (event: HandlerEvent, _context: HandlerCon
     );
   }
 };
+
+export const handler = withTelemetry('finance-ledger-save', handle);

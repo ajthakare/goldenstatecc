@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, withoutPasswordHash } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get single player by ID
@@ -10,7 +11,7 @@ import type { Player } from '../../src/types/player';
  * Requires: admin session, or a member fetching their own record
  * Returns: Player object
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -88,3 +89,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('players-get', handle);

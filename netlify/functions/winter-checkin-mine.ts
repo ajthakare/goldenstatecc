@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { SITE_CONFIG } from '../../src/config';
 import type { WinterCheckInResponse } from '../../src/types/winter';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const wc = SITE_CONFIG.winterCheckIn;
 const RESPONSES_KEY = `responses-${wc.seasonKey}`;
@@ -12,7 +13,7 @@ const RESPONSES_KEY = `responses-${wc.seasonKey}`;
  * Return the logged-in member's own winter check-in response (or null).
  * GET /.netlify/functions/winter-checkin-mine
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   _context: HandlerContext
 ) => {
@@ -41,3 +42,5 @@ export const handler: Handler = async (
     return { statusCode: 500, body: JSON.stringify({ error: 'Internal server error' }) };
   }
 };
+
+export const handler = withTelemetry('winter-checkin-mine', handle);

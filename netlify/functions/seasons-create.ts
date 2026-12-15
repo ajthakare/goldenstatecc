@@ -5,6 +5,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import type { Season, TeamDefinition } from '../../src/types/player';
 import { randomUUID } from 'crypto';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Create a new season
@@ -13,7 +14,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
  * Body: { name, startDate, endDate, teams }
  * Returns: Created season
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -182,3 +183,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('seasons-create', handle);

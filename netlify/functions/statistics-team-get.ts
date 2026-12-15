@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { TeamStatisticsSummary } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get team statistics for a specific season
@@ -10,7 +11,7 @@ import type { TeamStatisticsSummary } from '../../src/types/player';
  * Requires: Valid admin session
  * Returns: TeamStatisticsSummary
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -95,3 +96,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('statistics-team-get', handle);

@@ -7,6 +7,7 @@ import { SITE_CONFIG, isAcceptingMemberResponses } from '../../src/config';
 import type { Player } from '../../src/types/player';
 import type { WinterCheckInResponse } from '../../src/types/winter';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const wc = SITE_CONFIG.winterCheckIn;
 const RESPONSES_KEY = `responses-${wc.seasonKey}`;
@@ -63,7 +64,7 @@ const strArray = (v: unknown, max = 40): string[] => {
     .slice(0, 50);
 };
 
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   _context: HandlerContext
 ) => {
@@ -395,3 +396,5 @@ export const handler: Handler = async (
     body: JSON.stringify({ success: true, updated: !!existing }),
   };
 };
+
+export const handler = withTelemetry('winter-checkin-submit', handle);

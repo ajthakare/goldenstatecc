@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { currentRole } from './_admin-auth';
 import { listLogMonths } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Get list of available log months
@@ -9,7 +10,7 @@ import { listLogMonths } from '../../src/utils/auditLog';
  * Requires: Super admin session
  * Returns: Array of month strings (YYYY-MM)
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -58,3 +59,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('audit-logs-months', handle);

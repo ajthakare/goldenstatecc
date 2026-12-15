@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PracticeSession } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update a practice session
@@ -12,7 +13,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
  * Body: { practiceId, type?, title?, date?, time?, location?, team?, description?, status? }
  * Returns: Updated practice session
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -229,3 +230,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-update', handle);

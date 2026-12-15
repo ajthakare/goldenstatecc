@@ -5,13 +5,14 @@ import { isCurrentSuperAdmin, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Player } from '../../src/types/player';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Suspend approved member (super admin only)
  * POST /.netlify/functions/members-suspend
  * Body: { playerId, reason }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -129,3 +130,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('members-suspend', handle);

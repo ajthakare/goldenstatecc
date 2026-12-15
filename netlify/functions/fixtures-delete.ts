@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Fixture } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete fixture(s)
@@ -12,7 +13,7 @@ import type { Fixture } from '../../src/types/player';
  * Body: { id: string, seasonId: string } | { ids: string[], seasonId: string }
  * Returns: { success: true, deletedCount: number }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -135,3 +136,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('fixtures-delete', handle);

@@ -4,6 +4,7 @@ import { isCurrentMember } from './_admin-auth';
 import { loadPlayers, readJSON } from './_profile-stats';
 import { json, loadDuties } from './_umpiring';
 import { toPublicDuty } from '../../src/utils/umpiring';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Umpiring duties for the public schedule (/fixtures).
@@ -12,7 +13,7 @@ import { toPublicDuty } from '../../src/utils/umpiring';
  * contact details, payments or notes. Cancelled duties are left out.
  * Returns: PublicUmpiringDuty[]
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     const signedIn = !!(session && (await isCurrentMember(session)));
@@ -40,3 +41,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Failed to load umpiring schedule' });
   }
 };
+
+export const handler = withTelemetry('umpiring-schedule-get', handle);

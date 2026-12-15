@@ -5,6 +5,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { CoreRosterAssignment, Player, Season } from '../../src/types/player';
 import { randomUUID } from 'crypto';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Bulk update core status for multiple players
@@ -13,7 +14,7 @@ import { randomUUID } from 'crypto';
  * Body: { seasonId, teamName, updates: [{ playerId, isCore }] }
  * Returns: { success: true, updatedCount: number }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -279,3 +280,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('core-roster-bulk-update', handle);

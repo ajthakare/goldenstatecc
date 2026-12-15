@@ -68,7 +68,8 @@ function cleanProps(name: ClientEventName, raw: unknown): Record<string, PropVal
 
 /** Parse the request body; null when it isn't a batch we accept */
 export function parseBatch(body: string): ClientBatch | null {
-  if (!body || body.length > MAX_BODY_BYTES) return null;
+  // Byte length, not characters: one emoji is 2 UTF-16 characters but 4 bytes
+  if (!body || body.length > MAX_BODY_BYTES || Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) return null;
   try {
     const batch = JSON.parse(body);
     if (!batch || typeof batch !== 'object' || !Array.isArray(batch.events)) return null;

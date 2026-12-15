@@ -9,6 +9,7 @@ import { findFixture, loadSeasonsInPlay } from './_seasons';
 import { randomUUID } from 'crypto';
 import { setJSONIf } from './_blobs';
 import { availabilityKey, availabilityStore, upsertAvailabilityIndex } from './_availability';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 function existingResponse(record: FixtureAvailability) {
   return {
@@ -29,7 +30,7 @@ function existingResponse(record: FixtureAvailability) {
  *          tab, the app or a member's vote got there first). Created with
  *          onlyIfNew, so two calls at once never overwrite each other.
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -215,3 +216,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('availability-create', handle);

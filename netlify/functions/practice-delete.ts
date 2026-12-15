@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PracticeSession } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete a practice session
@@ -12,7 +13,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
  * Body: { practiceId }
  * Returns: Success confirmation
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -161,3 +162,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('practice-delete', handle);

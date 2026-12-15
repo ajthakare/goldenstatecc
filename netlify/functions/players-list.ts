@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders, withoutPasswordHash } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { Player } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List all players from global pool with optional filters
@@ -10,7 +11,7 @@ import type { Player } from '../../src/types/player';
  * Requires: Valid admin session
  * Returns: Array of players
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -113,3 +114,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('players-list', handle);

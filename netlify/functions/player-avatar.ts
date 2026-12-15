@@ -2,6 +2,7 @@ import { Handler, HandlerEvent } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { blobStore } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Serve a player's profile photo
@@ -11,7 +12,7 @@ import { blobStore } from './_profile-stats';
  * Requires: any signed-in member (photos are members-only, like profiles)
  * `v` changes on every upload, so the browser can cache each version for a long time.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session || !(await isCurrentMember(session))) {
@@ -50,3 +51,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: 'Failed to load photo' };
   }
 };
+
+export const handler = withTelemetry('player-avatar', handle);

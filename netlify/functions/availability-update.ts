@@ -5,6 +5,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import { updateJSON } from './_blobs';
 import type { FixtureAvailability, PlayerAvailabilityRecord } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update player availability and selection for a fixture
@@ -13,7 +14,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
  * Body: { fixtureId, updates: [{ playerId, wasAvailable, wasSelected, duties }] }
  * Returns: Updated FixtureAvailability
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -215,3 +216,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('availability-update', handle);

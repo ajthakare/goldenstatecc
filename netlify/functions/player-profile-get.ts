@@ -2,6 +2,7 @@ import { Handler, HandlerEvent } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { isListedMember, loadPlayers, loadProfileStats, toPublicProfile } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * A player's profile for /players/[id]
@@ -9,7 +10,7 @@ import { isListedMember, loadPlayers, loadProfileStats, toPublicProfile } from '
  * Requires: any signed-in member (only club members can see club members)
  * Returns: PublicPlayerProfile (privacy settings applied server-side)
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session || !(await isCurrentMember(session))) {
@@ -37,3 +38,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to load player profile' }) };
   }
 };
+
+export const handler = withTelemetry('player-profile-get', handle);

@@ -4,8 +4,9 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { PracticeSession } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
-export const handler: Handler = async (event: HandlerEvent, context: HandlerContext) => {
+const handle: Handler = async (event: HandlerEvent, context: HandlerContext) => {
   // Only allow POST requests
   if (event.httpMethod !== 'POST') {
     return {
@@ -77,9 +78,10 @@ export const handler: Handler = async (event: HandlerEvent, context: HandlerCont
     // Create audit log
     try {
       await addAuditLog(
+        session.username || session.email,
         locked ? 'practice_locked' : 'practice_unlocked',
-        session.username,
-        session.role,
+        `${locked ? 'Locked' : 'Unlocked'} practice ${practice.title} (${practice.date})`,
+        practiceId,
         {
           practiceId,
           practiceTitle: practice.title,
@@ -110,3 +112,5 @@ export const handler: Handler = async (event: HandlerEvent, context: HandlerCont
     };
   }
 };
+
+export const handler = withTelemetry('practice-lock', handle);

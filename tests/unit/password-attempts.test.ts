@@ -257,3 +257,41 @@ describe('password change (profile-update) wrong-password limit', () => {
     expect(keysIn(STORE_NAME)).toEqual([]);
   });
 });
+
+describe('sign-in audit events', () => {
+  let events: { event: string; outcome?: string; actor: unknown; target?: unknown; props?: Record<string, unknown> }[] = [];
+  beforeEach(async () => {
+    events = [];
+    delete process.env.TELEMETRY_ENABLED;
+    const { _setAuditSink } = await import('../../src/telemetry/server/audit');
+    _setAuditSink({ write: async (_s, e) => void events.push(...e) });
+  });
+  afterEach(async () => {
+    process.env.TELEMETRY_ENABLED = 'false';
+    const { _setAuditSink } = await import('../../src/telemetry/server/audit');
+    const { blobsSink } = await import('../../src/telemetry/server/sink');
+    _setAuditSink(blobsSink);
+  });
+
+  it('records a successful sign-in with the player as the actor', async () => {
+    await login('asha@example.com', 'secret-password');
+    expect(events).toEqual([
+      expect.objectContaining({ event: 'auth.login.succeeded', outcome: 'ok', actor: { id: 'p1', role: 'member' }, props: { client: 'app' } }),
+    ]);
+  });
+
+  it('records a wrong password against the account (target, not actor), and an unknown email with no target', async () => {
+    await login('asha@example.com', 'wrong-password');
+    await login('nobody@example.com', 'wrong-password');
+    expect(events.map((e) => e.event)).toEqual(['auth.login.failed', 'auth.login.failed']);
+    expect(events[0]).toMatchObject({ outcome: 'denied', actor: null, target: { type: 'player', id: 'p1' }, props: { reason: 'invalid', knownAccount: true } });
+    expect(events[1]).toMatchObject({ actor: null, props: { reason: 'invalid', knownAccount: false } });
+    expect(events[1].target).toBeUndefined();
+    expect(JSON.stringify(events)).not.toContain('@example.com');
+  });
+
+  it('records the lockout', async () => {
+    await failLogins('asha@example.com', MAX_FAILURES);
+    expect(events.at(-1)?.props).toMatchObject({ reason: 'locked' });
+  });
+});

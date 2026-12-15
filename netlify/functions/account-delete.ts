@@ -9,6 +9,7 @@ import { blobStore } from './_profile-stats';
 import { removePlayerDevices } from './_push-utils';
 import { updateJSON } from './_blobs';
 import { clearFailures, lockedFor, lockedResponse, playerAttemptKey, recordFailure } from './_password-attempts';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * A player deletes their own account (required by the App Store and Google Play).
@@ -50,7 +51,7 @@ const json = (statusCode: number, body: unknown, extra: Record<string, unknown> 
   ...extra,
 });
 
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'POST') {
     return json(405, { error: 'Method not allowed' });
   }
@@ -161,3 +162,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Could not delete your account. Please try again.' });
   }
 };
+
+export const handler = withTelemetry('account-delete', handle);

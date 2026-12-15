@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { recalculateStatistics, StatisticsError } from './_statistics';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Calculate player statistics across seasons
@@ -11,7 +12,7 @@ import { recalculateStatistics, StatisticsError } from './_statistics';
  * Returns: { success: true, playersUpdated: N, seasonsUpdated: M }
  * Also runs weekly (all seasons) via schedule-statistics.ts.
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -91,3 +92,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('statistics-calculate', handle);

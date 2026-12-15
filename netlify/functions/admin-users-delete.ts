@@ -4,6 +4,7 @@ import { sessionFromHeaders, AdminUser } from '../../src/middleware/auth';
 import { currentRole, _resetAdminAuthCache } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete an admin user
@@ -12,7 +13,7 @@ import { readPlayersForUpdate, writePlayers } from './_players-store';
  * Requires: Valid admin session
  * Returns: Success message
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -165,3 +166,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('admin-users-delete', handle);

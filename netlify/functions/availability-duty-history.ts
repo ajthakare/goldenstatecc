@@ -4,6 +4,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import { blobStore, readJSON } from './_profile-stats';
 import { countDutyHistory } from '../../src/utils/duty-suggestions';
 import type { Fixture, FixtureAvailability } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 const json = (statusCode: number, data: unknown) => ({
   statusCode,
@@ -18,7 +19,7 @@ const json = (statusCode: number, data: unknown) => ({
  * Returns: DutyHistory from this season's games (all teams) up to the
  *          fixture's date (the fixture itself excluded)
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) return json(401, { error: 'Unauthorized' });
@@ -55,3 +56,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(500, { error: 'Failed to load duty history' });
   }
 };
+
+export const handler = withTelemetry('availability-duty-history', handle);

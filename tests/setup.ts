@@ -9,6 +9,8 @@ import { beforeAll, afterAll, afterEach } from 'vitest';
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-secret-key-for-testing-only-not-production';
 process.env.SESSION_SECRET = 'test-session-secret-for-testing-only';
+// Telemetry writes nothing in tests unless a test turns it on (telemetry tests use a fake sink)
+process.env.TELEMETRY_ENABLED = 'false';
 
 // Mock Netlify Blobs in test environment
 const mockBlobStore = new Map<string, any>();

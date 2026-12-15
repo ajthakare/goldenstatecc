@@ -3,6 +3,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { loadPublicSchedule } from './_public-schedule';
 import { todayString } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * The club schedule as JSON, for the native app: the same data /fixtures shows.
@@ -14,7 +15,7 @@ import { todayString } from './_profile-stats';
  * contact details or admin fields. Fixtures come unsorted, as stored; the app
  * groups them into upcoming and past.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'GET') {
     return { statusCode: 405, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -32,3 +33,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     body: JSON.stringify(schedule),
   };
 };
+
+export const handler = withTelemetry('fixtures-public', handle);

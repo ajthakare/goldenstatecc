@@ -2,6 +2,7 @@ import { Handler, HandlerEvent } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentMember } from './_admin-auth';
 import { isListedMember, loadPlayers, loadProfileStats, toDirectoryCard } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Player cards for /players
@@ -9,7 +10,7 @@ import { isListedMember, loadPlayers, loadProfileStats, toDirectoryCard } from '
  * Requires: any signed-in member (only club members can browse club members)
  * Returns: { players: DirectoryCard[] } — sorted A–Z by name
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session || !(await isCurrentMember(session))) {
@@ -34,3 +35,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to load players' }) };
   }
 };
+
+export const handler = withTelemetry('players-directory', handle);

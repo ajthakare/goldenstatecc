@@ -12,6 +12,7 @@ import {
   type OverlayMatchIds,
   type OverlayTeamMatch,
 } from '../../src/utils/streamOverlay';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Set or clear a team's CricClubs match ID for the stream overlay
@@ -25,7 +26,7 @@ import {
  */
 const JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
 
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   try {
     const session = sessionFromHeaders(event.headers);
     if (!session) {
@@ -81,3 +82,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, headers: JSON_HEADERS, body: JSON.stringify({ error: 'Failed to save the match ID' }) };
   }
 };
+
+export const handler = withTelemetry('overlay-match-update', handle);

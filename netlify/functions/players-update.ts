@@ -10,6 +10,7 @@ import { appendFeedEvents, todayString } from './_profile-stats';
 import { isUmpireUpgrade } from '../../src/utils/badges';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
 import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../../src/utils/cricclubs';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update player details
@@ -18,7 +19,7 @@ import { checkCricclubsId, checkCricclubsUrl, findCricclubsIdOwner } from '../..
  * Body: Partial<Player> & { id: string }
  * Returns: Updated player
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -365,3 +366,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('players-update', handle);

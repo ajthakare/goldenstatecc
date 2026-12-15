@@ -5,6 +5,7 @@ import { isCurrentAdmin } from './_admin-auth';
 import type { Player } from '../../src/types/player';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { readPlayersForUpdate, writePlayers } from './_players-store';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete player(s) - soft delete (mark as inactive)
@@ -13,7 +14,7 @@ import { readPlayersForUpdate, writePlayers } from './_players-store';
  * Body: { id: string } | { ids: string[] }
  * Returns: { success: true, deletedCount: number }
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -159,3 +160,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('players-delete', handle);

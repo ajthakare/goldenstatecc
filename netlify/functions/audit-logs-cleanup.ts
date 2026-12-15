@@ -2,6 +2,7 @@ import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { currentRole } from './_admin-auth';
 import { cleanupOldLogs } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Delete audit logs older than specified days
@@ -10,7 +11,7 @@ import { cleanupOldLogs } from '../../src/utils/auditLog';
  * Requires: Super admin session
  * Returns: Number of log files deleted
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -74,3 +75,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('audit-logs-cleanup', handle);

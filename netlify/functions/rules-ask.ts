@@ -6,6 +6,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
 import rules from '../../src/data/ncca-rules.json';
 import { DOCUMENTS } from '../../src/data/documents';
 import { documentUrl, pageAt } from '../../src/utils/documents';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Rules Assistant: answers a rules question from the NCCA documents, with quotes.
@@ -136,7 +137,7 @@ export function buildRequest(
 
 const asText = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   const session = sessionFromHeaders(event.headers);
   if (!session) return json(401, { error: 'Unauthorized' });
   // Admin endpoint: a valid member session isn't enough
@@ -202,3 +203,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return json(502, { error: 'The assistant could not answer right now. Try again.' });
   }
 };
+
+export const handler = withTelemetry('rules-ask', handle);

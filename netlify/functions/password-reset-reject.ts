@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentSuperAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Reject a password reset request
@@ -11,7 +12,7 @@ import { addAuditLog } from '../../src/utils/auditLog';
  * Requires: Valid super admin session
  * Returns: Success message
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -121,3 +122,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('password-reset-reject', handle);

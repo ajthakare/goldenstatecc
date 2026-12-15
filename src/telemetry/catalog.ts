@@ -101,3 +101,150 @@ export type Form = (typeof FORMS)[number];
 
 export const OPERATING_SYSTEMS = ['ios', 'android', 'mac', 'windows', 'linux', 'other'] as const;
 export type OperatingSystem = (typeof OPERATING_SYSTEMS)[number];
+
+// ============================================================================
+// Audit stream: who changed what, written by the functions themselves
+// ============================================================================
+
+export const AUDIT_OUTCOMES = ['ok', 'error', 'denied', 'invalid'] as const;
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+
+/**
+ * Every audit event, `<domain>.<object>.<past-tense verb>`. Functions record
+ * them through addAuditLog (mapped below) or audit() directly; the
+ * withTelemetry wrapper adds `api.request.failed` on its own.
+ */
+export const AUDIT_EVENTS = [
+  // Sign-in
+  'auth.login.succeeded', 'auth.login.failed', 'auth.logout.completed',
+  'auth.password-reset.completed', 'auth.password-reset.closed', 'auth.password-reset.rejected',
+  // Requests that failed or were refused (withTelemetry)
+  'api.request.failed',
+  // Members and admins
+  'account.self.deleted',
+  'members.registration.submitted', 'members.registration.approved', 'members.registration.rejected',
+  'members.account.suspended', 'members.account.reactivated',
+  'users.admin.promoted', 'users.admin.deleted', 'users.role.changed', 'users.club-roles.changed',
+  'profile.details.updated', 'profile.photo.updated', 'profile.photo.removed',
+  'players.player.created', 'players.player.updated', 'players.player.deleted', 'players.player.imported',
+  // Seasons, roster, fixtures, availability
+  'seasons.season.created', 'seasons.season.updated', 'seasons.season.deleted',
+  'roster.core.updated', 'roster.core.bulk-updated',
+  'fixtures.fixture.created', 'fixtures.fixture.updated', 'fixtures.fixture.deleted', 'fixtures.fixture.imported',
+  'fixtures.result.recorded',
+  'availability.record.created', 'availability.selection.updated', 'availability.vote.submitted',
+  'umpiring.duty.created', 'umpiring.duty.updated', 'umpiring.duty.deleted', 'umpiring.duty.imported',
+  // Practice
+  'practice.session.created', 'practice.session.updated', 'practice.session.deleted',
+  'practice.session.locked', 'practice.session.unlocked', 'practice.settings.updated',
+  'practice.response.submitted', 'practice.player.added', 'practice.player.removed', 'practice.extras.updated',
+  // Club Feed, notifications, rules, highlights, check-in
+  'feed.post.hidden', 'feed.post.unhidden',
+  'push.notification.sent',
+  'notifications.group.created', 'notifications.group.updated', 'notifications.group.deleted',
+  'notifications.group-template.updated',
+  'rules.question.asked', 'rules.question.failed',
+  'highlights.render.dispatched', 'highlights.artifact.deleted',
+  'winter-checkin.response.submitted', 'winter-checkin.response.updated', 'winter-checkin.response.deleted',
+  // Finance
+  'finance.budget.saved', 'finance.budget.cloned',
+  'finance.dues.upserted', 'finance.dues.populated', 'finance.dues.imported',
+  'finance.dues.payment-recorded', 'finance.dues.payment-voided',
+  'finance.ledger.created', 'finance.ledger.updated', 'finance.ledger.imported',
+  'finance.ledger.voided', 'finance.ledger.restored',
+  'finance.config.updated', 'finance.chain.updated', 'finance.bofa.verified',
+  'finance.season.closed', 'finance.season.unlocked',
+  // An addAuditLog action missing from LEGACY_AUDIT_ACTIONS (a test keeps this empty)
+  'legacy.action.unmapped',
+] as const;
+export type AuditEventName = (typeof AUDIT_EVENTS)[number];
+
+/**
+ * The action names addAuditLog is called with today, and the event each
+ * becomes. While both logs run side by side, call sites keep these names;
+ * the cutover PR replaces addAuditLog with audit() and drops this map.
+ */
+export const LEGACY_AUDIT_ACTIONS: Record<string, AuditEventName> = {
+  ACCOUNT_DELETED: 'account.self.deleted',
+  MEMBER_REGISTRATION: 'members.registration.submitted',
+  MEMBER_APPROVED: 'members.registration.approved',
+  MEMBER_CREATED_FROM_REGISTRATION: 'members.registration.approved',
+  MEMBER_REJECTED: 'members.registration.rejected',
+  MEMBER_SUSPENDED: 'members.account.suspended',
+  MEMBER_REACTIVATED: 'members.account.reactivated',
+  PROMOTE_TO_ADMIN: 'users.admin.promoted',
+  admin_user_delete: 'users.admin.deleted',
+  admin_user_role_change: 'users.role.changed',
+  admin_user_club_roles_change: 'users.club-roles.changed',
+  PROFILE_UPDATED: 'profile.details.updated',
+  PROFILE_PHOTO_UPDATED: 'profile.photo.updated',
+  PROFILE_PHOTO_REMOVED: 'profile.photo.removed',
+  player_create: 'players.player.created',
+  player_update: 'players.player.updated',
+  player_delete: 'players.player.deleted',
+  player_import: 'players.player.imported',
+  password_reset_complete: 'auth.password-reset.completed',
+  password_reset_close: 'auth.password-reset.closed',
+  password_reset_reject: 'auth.password-reset.rejected',
+  season_create: 'seasons.season.created',
+  season_update: 'seasons.season.updated',
+  season_delete: 'seasons.season.deleted',
+  ROSTER_UPDATE: 'roster.core.updated',
+  ROSTER_BULK_UPDATE: 'roster.core.bulk-updated',
+  fixture_create: 'fixtures.fixture.created',
+  fixture_update: 'fixtures.fixture.updated',
+  fixture_delete: 'fixtures.fixture.deleted',
+  fixture_import: 'fixtures.fixture.imported',
+  fixture_result_update: 'fixtures.result.recorded',
+  availability_create: 'availability.record.created',
+  availability_update: 'availability.selection.updated',
+  MEMBER_AVAILABILITY_UPDATE: 'availability.vote.submitted',
+  umpiring_duty_create: 'umpiring.duty.created',
+  umpiring_duty_update: 'umpiring.duty.updated',
+  umpiring_duty_delete: 'umpiring.duty.deleted',
+  umpiring_duty_import: 'umpiring.duty.imported',
+  practice_created: 'practice.session.created',
+  practice_updated: 'practice.session.updated',
+  practice_deleted: 'practice.session.deleted',
+  practice_locked: 'practice.session.locked',
+  practice_unlocked: 'practice.session.unlocked',
+  practice_settings_updated: 'practice.settings.updated',
+  practice_availability_updated: 'practice.response.submitted',
+  practice_player_added: 'practice.player.added',
+  practice_player_removed: 'practice.player.removed',
+  practice_extras_updated: 'practice.extras.updated',
+  FEED_POST_HIDDEN: 'feed.post.hidden',
+  FEED_POST_UNHIDDEN: 'feed.post.unhidden',
+  push_notification_send: 'push.notification.sent',
+  notification_group_create: 'notifications.group.created',
+  notification_group_update: 'notifications.group.updated',
+  notification_group_delete: 'notifications.group.deleted',
+  notification_group_template_update: 'notifications.group-template.updated',
+  rules_question: 'rules.question.asked',
+  rules_question_failed: 'rules.question.failed',
+  highlights_render_dispatch: 'highlights.render.dispatched',
+  highlights_artifact_delete: 'highlights.artifact.deleted',
+  WINTER_CHECKIN_SUBMIT: 'winter-checkin.response.submitted',
+  WINTER_CHECKIN_UPDATE: 'winter-checkin.response.updated',
+  WINTER_CHECKIN_DELETE: 'winter-checkin.response.deleted',
+  finance_budget_save: 'finance.budget.saved',
+  finance_budget_clone: 'finance.budget.cloned',
+  finance_dues_upsert: 'finance.dues.upserted',
+  finance_dues_populate: 'finance.dues.populated',
+  finance_dues_import: 'finance.dues.imported',
+  finance_dues_payment: 'finance.dues.payment-recorded',
+  finance_dues_void_payment: 'finance.dues.payment-voided',
+  finance_ledger_create: 'finance.ledger.created',
+  finance_ledger_update: 'finance.ledger.updated',
+  finance_ledger_import: 'finance.ledger.imported',
+  finance_ledger_void: 'finance.ledger.voided',
+  finance_ledger_restore: 'finance.ledger.restored',
+  finance_config_update: 'finance.config.updated',
+  finance_chain_update: 'finance.chain.updated',
+  finance_bofa_verified: 'finance.bofa.verified',
+  finance_season_closed: 'finance.season.closed',
+  finance_season_unlocked: 'finance.season.unlocked',
+};
+
+/** Legacy actions that describe a failure rather than a change */
+export const LEGACY_FAILURE_ACTIONS = new Set(['rules_question_failed']);

@@ -4,6 +4,7 @@ import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { addAuditLog } from '../../src/utils/auditLog';
 import type { Fixture } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Update fixture result
@@ -12,7 +13,7 @@ import type { Fixture } from '../../src/types/player';
  * Body: { fixtureId, result, playerOfMatch?, paidUmpireFee?, umpireFeePaidBy?, umpireFeeAmount? }
  * Returns: Updated fixture
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -249,3 +250,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('fixtures-update-result', handle);

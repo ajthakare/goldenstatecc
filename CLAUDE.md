@@ -173,7 +173,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `schedule-club-feed` | Every 6h (:15 UTC) | Rebuilds the stored Club Feed |
 | `schedule-overlay-clear` | Sun 11 PM | Clears the stream overlay match IDs so next weekend's streams start without a ticker |
 
-`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state) and `analytics` (raw usage events, too big for the one-file backup) aren't in it. Add new stores there.
+`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state) `analytics` (raw usage events, too big for the one-file backup) and `audit-trail` (one blob per event; added once the rollup writes daily files) aren't in it. Add new stores there.
 
 ## Live Score and Streaming Overlays
 
@@ -190,7 +190,8 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 - Both layouts call `startTelemetry()`: page views, time on page and `data-track="<control>"` clicks, sent once per page visit by `sendBeacon` to `telemetry-ingest` (public; actor from the session, visitors under a daily-changing id; bots and `navigator.webdriver` ignored)
 - To track a click: add the control to `TRACKED_CONTROLS` and put `data-track` on the element (`tests/unit/telemetry.test.ts` checks both)
 - Native app: will send `X-GSCC-Client: ios|android/<version>` and screen views (tracker item)
-- Audit stream (`audit-trail` store), nightly rollup, `/admin/activity` and `/admin/insights` are later PRs; `addAuditLog` and `/admin/audit-logs` are unchanged until the side-by-side cutover
+- Audit stream: `addAuditLog` writes the old `audit-logs` list AND an `audit-trail` event (name from `LEGACY_AUDIT_ACTIONS`); a new action must be added there. Every function is exported as `withTelemetry('<name>', handle)` (request context + `api.request.failed`); `tests/unit/telemetry-audit.test.ts` checks both. Sign-in/out record `auth.login.*` / `auth.logout.completed`
+- Later PRs: nightly rollup, `/admin/activity`, `/admin/insights`, then the cutover that removes `addAuditLog` and `/admin/audit-logs`
 - Switches: `TELEMETRY_ENABLED`, `TELEMETRY_SAMPLE`, `TELEMETRY_DEV` (off under `netlify dev` unless set, since dev writes production Blobs)
 
 ## Admin System
@@ -267,6 +268,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `submission-metadata` | Review status for contact form submissions (the submissions themselves are in Netlify Forms) |
 | `finance` | Per-season Finance V1 docs (`season-<seasonId>` + `seasons-index`): integer cents (`amountCents`), budget, dues, ledger, soft-voids & permanent edit history (`src/types/finance.ts`, `src/utils/finance.ts`). Backed up weekly by `backup-weekly` |
 | `audit-logs` | Admin action audit trail, by month (being replaced by telemetry, see below) |
+| `audit-trail` | Telemetry audit stream: one NDJSON blob per event, `raw/<Pacific day>/...`. Written next to `audit-logs` while both run side by side |
 | `analytics` | Telemetry: page views, time on page, tracked clicks as raw NDJSON, `raw/<Pacific day>/<time>-<random>.ndjson` (`src/telemetry/`) |
 
 Sessions aren't stored: they're signed JWTs in a cookie.
@@ -407,7 +409,8 @@ try {
 1. Create Netlify function in `/netlify/functions/`
 2. Follow pattern from existing functions (auth check, Blobs operations)
 3. **Read the session with `sessionFromHeaders(event.headers)`** (or `req.headers` in v2 functions), never the cookie directly: it accepts the website's cookie and the native app's `Authorization: Bearer` token. `tests/unit/session-from-headers.test.ts` fails for any function that reads the cookie itself
-4. **Check the role, not just the session:** `sessionFromHeaders()` accepts any signed-in user, members included. After it, call `isCurrentAdmin(session)` (or `isCurrentSuperAdmin`) from `netlify/functions/_admin-auth.ts` and return 403 if it fails. `tests/unit/admin-auth.test.ts` fails for any admin function that skips this
+4. **Export it through `withTelemetry`:** write `const handle: Handler = async (event) => {...}` and end with `export const handler = withTelemetry('<file name>', handle);` (v2: `export default withTelemetry(...)`). It records who did what for `addAuditLog`, and records failures. `tests/unit/telemetry-audit.test.ts` fails otherwise
+5. **Check the role, not just the session:** `sessionFromHeaders()` accepts any signed-in user, members included. After it, call `isCurrentAdmin(session)` (or `isCurrentSuperAdmin`) from `netlify/functions/_admin-auth.ts` and return 403 if it fails. `tests/unit/admin-auth.test.ts` fails for any admin function that skips this
 
 ### Change a Function the Native App Reads
 The app (jinxxlabs/gscc-app) keeps its own copy of the replies it reads. `tests/contract/app-contract.test.ts` seeds a small club, runs the real functions and checks each reply against the fields the app uses (each contract names the app file). If it fails after a change: keep the old field, or update the app first (OTA if it's JS only) and then the contract. Extra fields are fine.

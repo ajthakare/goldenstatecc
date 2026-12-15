@@ -1,4 +1,6 @@
 import { getStore } from '@netlify/blobs';
+import { updateJSON } from '../../netlify/functions/_blobs';
+import { audit, legacyAuditInput } from '../telemetry/server/audit';
 
 export interface AuditLogEntry {
   id: string;
@@ -11,10 +13,32 @@ export interface AuditLogEntry {
 }
 
 /**
- * Add an audit log entry
- * Logs are stored in monthly files: logs-YYYY-MM.json
+ * Add an audit log entry.
+ *
+ * Writes two logs while they run side by side (see src/telemetry/README.md):
+ * - the old monthly list, logs-YYYY-MM in `audit-logs` (what /admin/audit-logs shows)
+ * - an event in the new `audit-trail` store, named from LEGACY_AUDIT_ACTIONS,
+ *   with who / page / device from the request (the function must be wrapped
+ *   in withTelemetry; tests/unit/telemetry-audit.test.ts checks)
+ *
+ * The monthly list is saved with updateJSON, so two actions at the same
+ * moment no longer overwrite each other's entry. Never throws.
  */
 export async function addAuditLog(
+  username: string,
+  action: string,
+  description: string,
+  target?: string,
+  details?: Record<string, any>
+): Promise<void> {
+  const legacy = legacyAuditInput(action, description, target, details);
+  await Promise.all([
+    addToMonthlyLog(username, action, description, target, details),
+    audit(legacy.event, legacy.input),
+  ]);
+}
+
+async function addToMonthlyLog(
   username: string,
   action: string,
   description: string,
@@ -27,21 +51,12 @@ export async function addAuditLog(
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const logKey = `logs-${monthKey}`;
 
-    // Get audit logs store
     const logsStore = getStore({
       name: 'audit-logs',
       siteID: process.env.SITE_ID || '',
       token: process.env.NETLIFY_AUTH_TOKEN || '',
     });
 
-    // Get existing logs for this month
-    const existingLogs = (await logsStore.get(logKey, { type: 'json' })) as
-      | AuditLogEntry[]
-      | null;
-
-    const logs = existingLogs || [];
-
-    // Create new log entry
     const logEntry: AuditLogEntry = {
       id: crypto.randomUUID(),
       timestamp: now.toISOString(),
@@ -52,11 +67,7 @@ export async function addAuditLog(
       details,
     };
 
-    // Add to logs array
-    logs.push(logEntry);
-
-    // Save back to store
-    await logsStore.setJSON(logKey, logs);
+    await updateJSON<AuditLogEntry[]>(logsStore, logKey, (logs) => [...(logs || []), logEntry]);
 
     console.log(`Audit log added: ${username} - ${description}`);
   } catch (error) {

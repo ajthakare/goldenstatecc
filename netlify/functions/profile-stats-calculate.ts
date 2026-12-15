@@ -2,6 +2,7 @@ import { Handler, HandlerEvent } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import { recalculateProfileStats } from './_profile-stats';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Recalculate player profile stats/badges on demand
@@ -10,7 +11,7 @@ import { recalculateProfileStats } from './_profile-stats';
  * Also runs weekly via schedule-statistics.ts. The admin Statistics page calls
  * this right after statistics-calculate when "Recalculate" is clicked.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -35,3 +36,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Failed to recalculate profile stats' }) };
   }
 };
+
+export const handler = withTelemetry('profile-stats-calculate', handle);

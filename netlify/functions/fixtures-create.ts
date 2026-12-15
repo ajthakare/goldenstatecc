@@ -7,6 +7,7 @@ import type { Fixture, Season } from '../../src/types/player';
 import { randomUUID } from 'crypto';
 import { addAuditLog } from '../../src/utils/auditLog';
 import { isDerbyPair } from '../../src/utils/derby';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Create a single fixture
@@ -15,7 +16,7 @@ import { isDerbyPair } from '../../src/utils/derby';
  * Body: { seasonId, gameNumber, date, time, team, opponent, venue, division }
  * Returns: Created fixture
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -198,3 +199,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('fixtures-create', handle);

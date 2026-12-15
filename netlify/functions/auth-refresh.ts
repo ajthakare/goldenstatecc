@@ -8,6 +8,7 @@ import {
 } from '../../src/middleware/auth';
 import type { Player } from '../../src/types/player';
 import { loginBlock, sessionClaims, sessionUser } from './_login-status';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Renew the native app's session token.
@@ -21,7 +22,7 @@ import { loginBlock, sessionClaims, sessionUser } from './_login-status';
  * open. The new token carries the player's current role. Read-only: no
  * write to players-all on each launch.
  */
-export const handler: Handler = async (event: HandlerEvent) => {
+const handle: Handler = async (event: HandlerEvent) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -67,3 +68,5 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: JSON.stringify({ error: 'Internal server error' }) };
   }
 };
+
+export const handler = withTelemetry('auth-refresh', handle);

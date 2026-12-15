@@ -7,6 +7,7 @@ import { parseLocalDate, getPacificToday } from './_utils';
 import { readJSON, todayString } from './_profile-stats';
 import { loadSeasonsInPlay } from './_seasons';
 import { derbyOpponent, oneCopyPerDerby } from '../../src/utils/derby';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List upcoming fixtures for authenticated member (next 7 days only)
@@ -15,7 +16,7 @@ import { derbyOpponent, oneCopyPerDerby } from '../../src/utils/derby';
  * Returns: Array of fixtures for all teams with availability info;
  *          canVote is true only for the player's own roster teams
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -185,3 +186,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('member-fixtures-list', handle);

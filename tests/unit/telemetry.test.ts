@@ -3,7 +3,7 @@
  * and the ingest endpoint's rule that nothing from the client is trusted as is.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { readdirSync, readFileSync, statSync, existsSync } from 'fs';
 import { join } from 'path';
 import { createSession } from '../../src/middleware/auth';
@@ -195,6 +195,10 @@ describe('ingest', () => {
     const many = Array.from({ length: MAX_EVENTS_PER_BATCH + 1 }, () => ({ event: 'page.viewed', ts: 1 }));
     expect(parseBatch(JSON.stringify({ events: many }))).toBeNull();
     expect(parseBatch('x'.repeat(40_000))).toBeNull();
+    // Under the cap in characters, over it in bytes
+    const emoji = JSON.stringify({ events: [{ event: 'page.viewed', ts: 1, props: { ref: '😀'.repeat(5000) } }] });
+    expect(emoji.length).toBeLessThan(16 * 1024);
+    expect(parseBatch(emoji)).toBeNull();
   });
 
   it('writes NDJSON, one event per line', () => {
@@ -205,6 +209,7 @@ describe('ingest', () => {
 
 describe('telemetry-ingest endpoint', () => {
   const saved = { ...process.env };
+  beforeEach(() => { delete process.env.TELEMETRY_ENABLED; });
   afterEach(() => { process.env = { ...saved }; });
 
   const sink = () => {

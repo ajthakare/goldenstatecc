@@ -1,5 +1,6 @@
 import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { getStore } from '@netlify/blobs';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * Submit a password reset request
@@ -8,7 +9,7 @@ import { getStore } from '@netlify/blobs';
  * Public endpoint (no auth required)
  * Returns: Success message
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -116,3 +117,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('password-reset-request', handle);

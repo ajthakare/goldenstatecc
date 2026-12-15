@@ -3,6 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
 import type { CoreRosterAssignment } from '../../src/types/player';
+import { withTelemetry } from '../../src/telemetry/server/withTelemetry';
 
 /**
  * List core roster assignments (filtered by season/team)
@@ -10,7 +11,7 @@ import type { CoreRosterAssignment } from '../../src/types/player';
  * Requires: Valid admin session
  * Returns: Array of core roster assignments
  */
-export const handler: Handler = async (
+const handle: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ) => {
@@ -103,3 +104,5 @@ export const handler: Handler = async (
     };
   }
 };
+
+export const handler = withTelemetry('core-roster-list', handle);
