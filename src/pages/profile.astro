@@ -2,6 +2,7 @@
 export const prerender = false;
 
 import Layout from '../layouts/Layout.astro';
+import { SITE_CONFIG } from '../config';
 import PageHeader from '../components/PageHeader.astro';
 import ProfileSummary from '../components/profile/ProfileSummary.astro';
 import PlayerAvatar from '../components/profile/PlayerAvatar.astro';
@@ -214,6 +215,10 @@ const countryCodes = [
           <form id="privacy-form" class="form settings-body" method="post" action="javascript:void(0);">
             <p class="form-hint" style="margin: 0;">
               Player profiles are only visible to signed-in club members. Your email, USAC ID and emergency contact are never shown.
+            </p>
+            <p class="form-hint" style="margin: 0;">
+              The club keeps a record of what you change and which pages and app screens you use, seen only by the club's super admins and never shared outside the club.
+              <a href={SITE_CONFIG.privacyUrl} target="_blank" rel="noopener noreferrer" class="link">Privacy policy</a>
             </p>
             <label class="toggle">
               <input type="checkbox" id="privacy-phone" checked={privacy.showPhone} />

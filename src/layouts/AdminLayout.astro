@@ -18,7 +18,7 @@ interface Props {
   userRole?: 'super_admin' | 'admin';
   canAccessFinance?: boolean;
   canAccessHighlights?: boolean;
-  activePage: 'inquiries' | 'users' | 'seasons' | 'fixtures' | 'umpiring' | 'players' | 'roster' | 'availability' | 'statistics' | 'finance' | 'logs' | 'practices' | 'notifications' | 'winter-checkin' | 'summer-feedback' | 'feed' | 'rules' | 'stream' | 'highlights' | 'activity';
+  activePage: 'inquiries' | 'users' | 'seasons' | 'fixtures' | 'umpiring' | 'players' | 'roster' | 'availability' | 'statistics' | 'finance' | 'logs' | 'practices' | 'notifications' | 'winter-checkin' | 'summer-feedback' | 'feed' | 'rules' | 'stream' | 'highlights' | 'activity' | 'insights';
 }
 
 const { title, username, userRole = 'admin', activePage } = Astro.props;
@@ -313,6 +313,17 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
                 <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
               </svg>
               <span>Activity</span>
+            </a>
+          )}
+
+          {isSuperAdmin && (
+            <a href="/admin/insights" class:list={['nav-item', { active: activePage === 'insights' }]}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="20" x2="18" y2="10"></line>
+                <line x1="12" y1="20" x2="12" y2="4"></line>
+                <line x1="6" y1="20" x2="6" y2="14"></line>
+              </svg>
+              <span>Insights</span>
             </a>
           )}
 

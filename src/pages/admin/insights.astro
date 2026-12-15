@@ -1,0 +1,283 @@
+---
+export const prerender = false;
+
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { sessionFromHeaders } from '../../middleware/auth';
+import { isCurrentSuperAdmin } from '../../../netlify/functions/_admin-auth';
+
+// How the club uses the website and apps (insights-get). Super admins only.
+// Club data: never shared outside the club. Profile views are totals only.
+const session = sessionFromHeaders(Object.fromEntries(Astro.request.headers));
+if (!session) return Astro.redirect('/admin/login');
+if (!(await isCurrentSuperAdmin(session))) return Astro.redirect('/admin/availability');
+const username = session.username || '';
+---
+
+<AdminLayout title="Insights - GSCC Admin" username={username} userRole="super_admin" activePage="insights">
+  <div class="insights-page">
+    <div class="page-header">
+      <h1 class="page-title">Insights</h1>
+      <p class="page-description">How members use the website and apps: who's active, which pages and devices, votes and replies, and what failed. Who changed what is on Activity.</p>
+    </div>
+
+    <div class="card filters">
+      <label class="form-group">
+        <span class="form-label">Period</span>
+        <select id="days" class="form-select">
+          <option value="7">Last 7 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </select>
+      </label>
+      <p class="result-note" id="since"></p>
+    </div>
+
+    <div id="state" class="state-container"><div class="spinner"></div><p class="state-text">Loading insights…</p></div>
+
+    <div id="content" hidden>
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-label">Members active</div><div class="stat-value" id="stat-active">0</div><div class="stat-sub" id="stat-active-sub"></div></div>
+        <div class="stat-card"><div class="stat-label">Page and screen views</div><div class="stat-value" id="stat-views">0</div><div class="stat-sub" id="stat-views-sub"></div></div>
+        <div class="stat-card"><div class="stat-label">Changes</div><div class="stat-value" id="stat-changes">0</div><div class="stat-sub">votes, replies, edits</div></div>
+        <div class="stat-card"><div class="stat-label">Problems</div><div class="stat-value" id="stat-problems">0</div><div class="stat-sub" id="stat-problems-sub"></div></div>
+      </div>
+
+      <div class="card section">
+        <h2 class="section-title">People active per day</h2>
+        <div class="day-bars" id="day-bars"></div>
+        <div class="day-axis"><span id="axis-from"></span><span id="axis-to"></span></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card section">
+          <h2 class="section-title">Devices</h2>
+          <p class="section-note">Page and screen views by where they were opened</p>
+          <div id="channels"></div>
+        </div>
+        <div class="card section">
+          <h2 class="section-title">Votes and replies</h2>
+          <p class="section-note">Share of the club's <span id="member-count"></span> members who answered at least once</p>
+          <div id="responses"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card section">
+          <h2 class="section-title">Most used pages</h2>
+          <table class="data-table compact"><thead><tr><th>Page</th><th class="num">Views</th><th class="num">Avg time</th></tr></thead><tbody id="pages-top"></tbody></table>
+        </div>
+        <div class="card section">
+          <h2 class="section-title">Least used pages</h2>
+          <table class="data-table compact"><thead><tr><th>Page</th><th class="num">Views</th><th class="num">Avg time</th></tr></thead><tbody id="pages-low"></tbody></table>
+          <p class="section-note">Pages nobody opened in the period aren't listed.</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card section">
+          <h2 class="section-title">Features</h2>
+          <p class="section-note">Taps on tracked buttons. Player profiles opened: <strong id="profile-views">0</strong> (totals only)</p>
+          <table class="data-table compact"><thead><tr><th>Button</th><th class="num">Taps</th></tr></thead><tbody id="features"></tbody></table>
+        </div>
+        <div class="card section">
+          <h2 class="section-title">What failed</h2>
+          <p class="section-note" id="outcomes"></p>
+          <table class="data-table compact"><thead><tr><th>Where</th><th class="num">Times</th><th>Last</th></tr></thead><tbody id="problems"></tbody></table>
+        </div>
+      </div>
+
+      <div class="card section">
+        <h2 class="section-title">Members</h2>
+        <div class="recency" id="recency"></div>
+        <div class="filter-row">
+          <input type="search" id="member-search" class="form-input" placeholder="Find a member…" />
+          <select id="member-filter" class="form-select">
+            <option value="">Everyone</option>
+            <option value="week">Seen this week</option>
+            <option value="month">Seen 7–30 days ago</option>
+            <option value="older">Not seen for 30+ days</option>
+            <option value="never">Never seen</option>
+          </select>
+        </div>
+        <div class="table-container">
+          <table class="data-table compact">
+            <thead><tr><th>Member</th><th>Last seen</th><th class="num">Views</th><th class="num">Changes</th></tr></thead>
+            <tbody id="members"></tbody>
+          </table>
+        </div>
+        <p class="section-note">Last seen is any page, screen or change since records began. Views and changes are for the period.</p>
+      </div>
+    </div>
+  </div>
+</AdminLayout>
+
+<!-- Global (only under .insights-page): the script builds the rows, which scoped styles don't reach -->
+<style is:global>
+  .insights-page .filters { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; margin-bottom: 16px; }
+  .insights-page .filters .form-group { margin: 0; min-width: 180px; }
+  .insights-page .result-note, .insights-page .section-note { color: #6b6460; font-size: 13px; margin: 0 0 12px; }
+  .insights-page .stat-sub { color: #6b6460; font-size: 12px; margin-top: 4px; }
+  .insights-page .section { margin-bottom: 16px; }
+  .insights-page .section-title { font-size: 16px; font-weight: 700; color: #1A1614; margin: 0 0 8px; }
+  .insights-page .grid-2 { display: grid; grid-template-columns: 1fr; gap: 0 16px; }
+  @media (min-width: 900px) { .insights-page .grid-2 { grid-template-columns: 1fr 1fr; } }
+  .insights-page .day-bars { display: flex; align-items: flex-end; gap: 2px; height: 120px; padding-top: 8px; }
+  .insights-page .day-bars .bar { flex: 1; background: #8C1D18; border-radius: 2px 2px 0 0; min-height: 1px; opacity: .85; }
+  .insights-page .day-bars .bar.zero { background: #E9E4DD; }
+  .insights-page .day-axis { display: flex; justify-content: space-between; color: #6b6460; font-size: 12px; margin-top: 4px; }
+  .insights-page .meter { margin-bottom: 10px; }
+  .insights-page .meter-head { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 4px; }
+  .insights-page .meter-head .value { color: #6b6460; }
+  .insights-page .meter-track { height: 8px; background: #F1ECE5; border-radius: 999px; overflow: hidden; }
+  .insights-page .meter-fill { height: 100%; background: #C9A227; border-radius: 999px; }
+  .insights-page .data-table.compact td, .insights-page .data-table.compact th { font-size: 14px; padding: 6px 8px; }
+  .insights-page .num { text-align: right; white-space: nowrap; }
+  .insights-page .muted { color: #6b6460; }
+  .insights-page .empty { color: #6b6460; font-size: 14px; }
+  .insights-page .recency { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .insights-page .recency .chip { background: #FAF7F2; border: 1px solid #E9E4DD; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+  .insights-page .recency .chip strong { font-size: 16px; margin-right: 4px; }
+  .insights-page .filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .insights-page .filter-row .form-input { flex: 1; min-width: 180px; }
+</style>
+
+<script>
+  type Insights = {
+    from: string; to: string; analyticsSince: string | null; auditSince: string | null;
+    totals: { views: number; people: number; membersActive: number; members: number; visitorDays: number; changes: number; profileViews: number; problems: number; problemRate: number };
+    series: { day: string; views: number; people: number; visitors: number; changes: number; problems: number }[];
+    channels: { channel: string; views: number }[];
+    pages: { page: string; views: number; avgSeconds: number }[];
+    features: { control: string; clicks: number }[];
+    responses: { event: string; label: string; count: number; people: number; rate: number }[];
+    outcomes: Record<string, number>;
+    problems: { fn: string; count: number; last: string }[];
+    recency: { week: number; month: number; older: number; never: number };
+    members: { id: string; name: string; lastSeen: string | null; views: number; changes: number }[];
+  };
+
+  const CHANNEL_LABEL: Record<string, string> = {
+    web: 'Website', 'pwa-player': 'Player web app', 'pwa-admin': 'Admin web app',
+    ios: 'iPhone app', android: 'Android app', server: 'Server', unknown: 'Unknown',
+  };
+  const CONTROL_LABEL: Record<string, string> = {
+    'fixtures.view.week': 'Fixtures: week view',
+    'fixtures.view.month': 'Fixtures: month view',
+    'fixtures.view.grid': 'Fixtures: grid view',
+    'feed.scorecard.opened': 'Feed: scorecard opened',
+    'feed.link.opened': 'Feed: link opened',
+    'get-app.app-store.opened': 'Get the app: App Store',
+    'get-app.play-store.opened': 'Get the app: Google Play',
+  };
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+  const n = (v: number) => v.toLocaleString('en-US');
+  const dayLabel = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const seconds = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`);
+  const ago = (ts: string | null) => {
+    if (!ts) return 'Never';
+    const d = Math.floor((Date.now() - Date.parse(ts)) / 86_400_000);
+    if (d <= 0) return 'Today';
+    if (d === 1) return 'Yesterday';
+    if (d < 30) return `${d} days ago`;
+    return new Date(ts).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', year: 'numeric' });
+  };
+  const bucket = (ts: string | null) => {
+    if (!ts) return 'never';
+    const d = (Date.now() - Date.parse(ts)) / 86_400_000;
+    return d < 7 ? 'week' : d < 30 ? 'month' : 'older';
+  };
+  const meter = (label: string, value: string, pct: number) =>
+    `<div class="meter"><div class="meter-head"><span>${esc(label)}</span><span class="value">${esc(value)}</span></div>` +
+    `<div class="meter-track"><div class="meter-fill" style="width:${Math.max(0, Math.min(100, pct))}%"></div></div></div>`;
+  const pageRows = (list: Insights['pages']) =>
+    list.length
+      ? list.map((p) => `<tr><td>${esc(p.page)}</td><td class="num">${n(p.views)}</td><td class="num">${p.avgSeconds ? seconds(p.avgSeconds) : '–'}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="empty">No page views yet</td></tr>';
+
+  let data: Insights | null = null;
+
+  function renderMembers() {
+    if (!data) return;
+    const q = $<HTMLInputElement>('member-search').value.trim().toLowerCase();
+    const f = $<HTMLSelectElement>('member-filter').value;
+    const list = data.members.filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!f || bucket(m.lastSeen) === f));
+    $('members').innerHTML = list.length
+      ? list.map((m) => `<tr><td>${esc(m.name)}</td><td class="${m.lastSeen ? '' : 'muted'}">${esc(ago(m.lastSeen))}</td><td class="num">${n(m.views)}</td><td class="num">${n(m.changes)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No members match</td></tr>';
+  }
+
+  function render(d: Insights) {
+    const t = d.totals;
+    $('since').textContent =
+      `${dayLabel(d.from)} – ${dayLabel(d.to)}. Page and screen visits are recorded since ${d.analyticsSince ? dayLabel(d.analyticsSince) : '—'}; ` +
+      `changes since ${d.auditSince ? dayLabel(d.auditSince) : '—'} (older ones copied from the old audit log).`;
+    $('stat-active').textContent = n(t.membersActive);
+    $('stat-active-sub').textContent = `of ${n(t.members)} members`;
+    $('stat-views').textContent = n(t.views);
+    $('stat-views-sub').textContent = `${n(t.visitorDays)} visitor-days (not signed in)`;
+    $('stat-changes').textContent = n(t.changes);
+    $('stat-problems').textContent = n(t.problems);
+    $('stat-problems-sub').textContent = `${t.problemRate}% of requests checked`;
+    $('member-count').textContent = n(t.members);
+    $('profile-views').textContent = n(t.profileViews);
+
+    const max = Math.max(1, ...d.series.map((s) => s.people));
+    $('day-bars').innerHTML = d.series
+      .map((s) => `<div class="bar${s.people ? '' : ' zero'}" style="height:${(s.people / max) * 100}%" title="${esc(dayLabel(s.day))}: ${s.people} people, ${s.views} views, ${s.changes} changes"></div>`)
+      .join('');
+    $('axis-from').textContent = dayLabel(d.from);
+    $('axis-to').textContent = dayLabel(d.to);
+
+    const totalViews = d.channels.reduce((a, c) => a + c.views, 0);
+    $('channels').innerHTML = d.channels.length
+      ? d.channels.map((c) => meter(CHANNEL_LABEL[c.channel] || c.channel, `${n(c.views)} · ${Math.round((c.views / totalViews) * 100)}%`, (c.views / totalViews) * 100)).join('')
+      : '<p class="empty">No page views yet</p>';
+    $('responses').innerHTML = d.responses
+      .map((r) => meter(r.label, `${r.rate}% · ${n(r.people)} people, ${n(r.count)} answers`, r.rate))
+      .join('');
+
+    $('pages-top').innerHTML = pageRows(d.pages.slice(0, 10));
+    $('pages-low').innerHTML = pageRows(d.pages.length > 10 ? d.pages.slice(-5).reverse() : []);
+    $('features').innerHTML = d.features
+      .map((f) => `<tr><td class="${f.clicks ? '' : 'muted'}">${esc(CONTROL_LABEL[f.control] || f.control)}</td><td class="num">${n(f.clicks)}</td></tr>`)
+      .join('');
+
+    const o = d.outcomes;
+    $('outcomes').textContent = `Worked ${n(o.ok || 0)} · Refused ${n(o.denied || 0)} · Invalid ${n(o.invalid || 0)} · Error ${n(o.error || 0)}`;
+    $('problems').innerHTML = d.problems.length
+      ? d.problems.map((p) => `<tr><td>${esc(p.fn)}</td><td class="num">${n(p.count)}</td><td class="muted">${esc(ago(p.last))}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="empty">Nothing failed</td></tr>';
+
+    const r = d.recency;
+    $('recency').innerHTML =
+      `<span class="chip"><strong>${r.week}</strong>seen this week</span>` +
+      `<span class="chip"><strong>${r.month}</strong>7–30 days ago</span>` +
+      `<span class="chip"><strong>${r.older}</strong>not for 30+ days</span>` +
+      `<span class="chip"><strong>${r.never}</strong>never</span>`;
+    renderMembers();
+  }
+
+  async function load() {
+    const stateEl = $('state'), contentEl = $('content');
+    stateEl.hidden = false;
+    stateEl.innerHTML = '<div class="spinner"></div><p class="state-text">Loading insights…</p>';
+    try {
+      const res = await fetch(`/.netlify/functions/insights-get?days=${$<HTMLSelectElement>('days').value}`, { credentials: 'same-origin' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `Failed (${res.status})`);
+      data = body as Insights;
+      render(data);
+      stateEl.hidden = true;
+      contentEl.hidden = false;
+    } catch (error) {
+      stateEl.innerHTML = `<p class="state-text">${esc(error instanceof Error ? error.message : error)}</p>`;
+    }
+  }
+
+  $('days').addEventListener('change', load);
+  $('member-search').addEventListener('input', renderMembers);
+  $('member-filter').addEventListener('change', renderMembers);
+  load();
+</script>
