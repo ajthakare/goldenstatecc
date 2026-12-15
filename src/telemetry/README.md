@@ -12,11 +12,13 @@ storage; there is no third-party analytics service.
 | Complete? | Best effort, batched, can be sampled | Always, never sampled |
 | Store | `analytics` | `audit-trail` |
 
-### Audit stream, side by side with the old audit log
+### Audit stream
 
-- `addAuditLog` (`src/utils/auditLog.ts`) writes **both**: the old monthly list
-  (`audit-logs`, shown at `/admin/audit-logs`, now saved with `updateJSON` so
-  entries can't overwrite each other) and an event in `audit-trail`.
+- `addAuditLog` (`src/utils/auditLog.ts`) records an event in `audit-trail`.
+  The old monthly list (`audit-logs`, `/admin/audit-logs`) ran side by side from
+  15 Dec 2026 and was then retired: its history (Feb–Dec 2026) was copied in by
+  `local-debug/scripts/backfill-audit-trail.ts` (marked `props.backfill`), the
+  page redirects to `/admin/activity`, and the store is kept read-only.
 - The event name comes from `LEGACY_AUDIT_ACTIONS` in `catalog.ts`; a test fails
   if a call site uses an action that isn't mapped.
 - Kept from the old arguments: a summary with emails removed, the target label,
@@ -29,8 +31,6 @@ storage; there is no third-party analytics service.
   for crashes and 5xx, and for refused/invalid changes (4xx on non-GET).
 - Sign-in records `auth.login.succeeded` / `auth.login.failed` (the account as
   target, never the actor, no email); the logout pages record `auth.logout.completed`.
-- After about a week of both, the cutover PR replaces `addAuditLog` with
-  `audit()` and retires `/admin/audit-logs` (tracker: "Run old and new audit side by side").
 - `/admin/activity` (super admins) reads the audit stream through `activity-list`.
 - `backup-weekly` keeps `audit-trail`'s rollup files (`daily/`, `monthly/`),
   not `raw/` (one blob per event would grow the backup's reads without limit).

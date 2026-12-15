@@ -11,22 +11,14 @@ let mockPlayers: any[] = [];
 let blobLookups = 0;
 let mockAuditLogs: any[] = [];
 
+// addAuditLog records to the telemetry audit stream: capture what it would write
+vi.mock('../../src/telemetry/server/audit', async (orig) => ({
+  ...(await orig<typeof import('../../src/telemetry/server/audit')>()),
+  audit: async (event: string, input: any) => { mockAuditLogs.push({ event, ...input }); },
+}));
+
 vi.mock('@netlify/blobs', () => ({
   getStore: (opts: { name: string }) => {
-    if (opts?.name === 'audit-logs') {
-      return {
-        get: async () => mockAuditLogs,
-        setJSON: async (_key: string, value: any[]) => {
-          mockAuditLogs = value;
-        },
-        // addAuditLog saves through updateJSON (read with ETag, conditional set)
-        getWithMetadata: async () => ({ data: mockAuditLogs, etag: 'e1' }),
-        set: async (_key: string, value: string) => {
-          mockAuditLogs = JSON.parse(value);
-          return { modified: true };
-        },
-      };
-    }
     return {
       get: async () => {
         blobLookups++;
@@ -426,13 +418,8 @@ describe('highlights-jobs handler security & behavior', () => {
     // Verify audit log entry written for dispatch
     expect(mockAuditLogs).toHaveLength(1);
     expect(mockAuditLogs[0]).toMatchObject({
-      action: 'highlights_render_dispatch',
-      target: body.id,
-      details: expect.objectContaining({
-        job_id: body.id,
-        youtube_url: 'https://youtu.be/qcE7-oOF8ic?t=294',
-        requested_by: 'Ananya R',
-      }),
+      event: 'highlights.render.dispatched',
+      props: expect.objectContaining({ legacyAction: 'highlights_render_dispatch', targetLabel: body.id }),
     });
   });
 
@@ -543,13 +530,8 @@ describe('highlights-jobs handler security & behavior', () => {
     expect(delRes.statusCode).toBe(200);
     expect(mockAuditLogs).toHaveLength(1);
     expect(mockAuditLogs[0]).toMatchObject({
-      action: 'highlights_artifact_delete',
-      target: '9001',
-      details: expect.objectContaining({
-        artifact_id: 9001,
-        artifact_name: 'gscc-reel-abc',
-        run_id: 101,
-      }),
+      event: 'highlights.artifact.deleted',
+      props: expect.objectContaining({ legacyAction: 'highlights_artifact_delete', targetLabel: '9001', artifact_id: 9001, run_id: 101 }),
     });
 
     // Next GET refetches artifacts for run 101 because delete cleared its cache
