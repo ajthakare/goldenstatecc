@@ -34,7 +34,18 @@ const roster = (...teams: string[]) => teams.map((teamName) => ({ playerId: 'p1'
 
 const list = async () => {
   const res: any = await handler({ headers: {} } as any, {} as any);
-  return JSON.parse(res.body) as Array<{ id: string; canVote: boolean; availabilityCounts: { available: number } }>;
+  return JSON.parse(res.body) as Array<{
+    id: string;
+    canVote: boolean;
+    myCategory: 'coreTied' | 'nonCoreTied' | null;
+    availabilityCounts: {
+      available: number;
+      unavailable: number;
+      noResponse: number;
+      coreTiedAvailable: number;
+      nonCoreTiedAvailable: number;
+    };
+  }>;
 };
 
 beforeEach(() => {
@@ -126,6 +137,58 @@ describe('member-fixtures-list', () => {
     };
 
     expect((await list()).map((f) => [f.id, f.canVote])).toEqual([['last', true], ['first', true]]);
+  });
+
+  it('splits available counts into coreTiedAvailable (Core or Tied) and nonCoreTiedAvailable', async () => {
+    blobs['core-roster'] = {
+      'core-roster-s1': [
+        { playerId: 'p1', teamName: 'Tigers', isCore: true, isTied: true },
+        { playerId: 'p2', teamName: 'Tigers', isCore: true }, // legacy core without isTied
+        { playerId: 'p3', teamName: 'Tigers', isCore: false, isTied: true }, // tied-only
+        { playerId: 'p4', teamName: 'Tigers', isCore: false, isTied: false }, // untied roster
+        { playerId: 'p5', teamName: 'Bulls', isCore: true, isTied: true }, // core on OTHER team
+      ],
+    };
+    blobs.fixtures = {
+      'fixtures-s1': [fixture('tigers-1', 'Tigers', day(2)), fixture('bulls-1', 'Bulls', day(3))],
+    };
+    blobs['fixture-availability'] = {
+      'availability-tigers-1': {
+        playerAvailability: [
+          { playerId: 'p1', wasAvailable: true },
+          { playerId: 'p2', wasAvailable: true },
+          { playerId: 'p3', wasAvailable: true },
+          { playerId: 'p4', wasAvailable: true },
+          { playerId: 'p5', wasAvailable: true }, // available for Tigers, but core/tied only on Bulls
+          { playerId: 'p6', wasAvailable: false }, // unavailable - not counted in available buckets
+        ],
+      },
+    };
+
+    const result = await list();
+    const tigers = result.find((f) => f.id === 'tigers-1')!;
+    const bulls = result.find((f) => f.id === 'bulls-1')!;
+
+    expect(tigers.myCategory).toBe('coreTied');
+    expect(bulls.myCategory).toBeNull();
+    expect(tigers.availabilityCounts).toEqual({
+      available: 5,
+      unavailable: 1,
+      noResponse: 0,
+      coreTiedAvailable: 3, // p1 (core+tied), p2 (core), p3 (tied)
+      nonCoreTiedAvailable: 2, // p4 (untied), p5 (only core on Bulls)
+    });
+  });
+
+  it('sets myCategory to nonCoreTied when the player is on the roster as neither Core nor Tied', async () => {
+    blobs['core-roster'] = {
+      'core-roster-s1': [{ playerId: 'p1', teamName: 'Tigers', isCore: false, isTied: false }],
+    };
+    blobs.fixtures = { 'fixtures-s1': [fixture('tigers-1', 'Tigers', day(2))] };
+
+    const result = await list();
+    expect(result[0].canVote).toBe(true);
+    expect(result[0].myCategory).toBe('nonCoreTied');
   });
 });
 

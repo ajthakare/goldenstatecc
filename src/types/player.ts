@@ -183,6 +183,7 @@ export interface CoreRosterAssignment {
   seasonId: string;
   seasonName: string;            // Cached for display
   isCore: boolean;               // Is this player core to this team?
+  isTied?: boolean;              // Is this player tied to this team?
   isCaptain?: boolean;           // Is this player the captain?
   isViceCaptain?: boolean;       // Is this player the vice captain?
   markedCoreDate?: string;       // When marked as core (ISO date)
