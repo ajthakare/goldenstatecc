@@ -14,7 +14,11 @@ vi.mock('../../src/middleware/auth', () => ({
   isMember: () => true,
 }));
 // The account itself is checked in current-member.test.ts; here it's an active member
-vi.mock('../../netlify/functions/_admin-auth', () => ({ isCurrentMember: async () => true }));
+let mockIsAdmin = false;
+vi.mock('../../netlify/functions/_admin-auth', () => ({
+  isCurrentMember: async () => true,
+  isCurrentAdmin: async () => mockIsAdmin,
+}));
 
 import { handler } from '../../netlify/functions/member-fixtures-list';
 
@@ -38,6 +42,7 @@ const list = async () => {
 };
 
 beforeEach(() => {
+  mockIsAdmin = false;
   blobs.seasons = { 'active-season': { id: 's1' } };
   blobs['fixture-availability'] = {};
 });
@@ -151,5 +156,92 @@ describe('member-fixtures-list: GSCC Derby', () => {
     blobs['core-roster'] = { 'core-roster-s1': roster('GSCC Tigers') };
     const result = (await list()) as any[];
     expect(result.map((f) => [f.id, f.canVote, f.derbyTeam])).toEqual([['cats', false, 'GSCC Bears']]);
+  });
+});
+
+describe('member-fixtures-list: role-gated Core & Tied breakdown', () => {
+  const setupMatch = (p1Flags: { isCore?: boolean; isTied?: boolean; isCaptain?: boolean; isViceCaptain?: boolean }) => {
+    blobs['core-roster'] = {
+      'core-roster-s1': [
+        { playerId: 'p1', teamName: 'Tigers', isCore: false, ...p1Flags },
+        { playerId: 'p2', teamName: 'Tigers', isCore: true, isTied: true },
+        { playerId: 'p3', teamName: 'Tigers', isCore: false, isTied: true },
+        { playerId: 'p4', teamName: 'Tigers', isCore: false, isTied: false },
+      ],
+    };
+    blobs.fixtures = {
+      'fixtures-s1': [fixture('tigers-1', 'Tigers', day(2)), fixture('bulls-1', 'Bulls', day(3))],
+    };
+    blobs['fixture-availability'] = {
+      'availability-tigers-1': {
+        playerAvailability: [
+          { playerId: 'p1', wasAvailable: true },
+          { playerId: 'p2', wasAvailable: true },
+          { playerId: 'p3', wasAvailable: true },
+          { playerId: 'p4', wasAvailable: true },
+        ],
+      },
+      'availability-bulls-1': {
+        playerAvailability: [{ playerId: 'p9', wasAvailable: true }],
+      },
+    };
+  };
+
+  it('hides Core & Tied breakdown from regular non-admin, non-C/VC members', async () => {
+    setupMatch({ isCore: true, isTied: true });
+    const result = (await list()) as any[];
+    const tigers = result.find((f) => f.id === 'tigers-1');
+
+    expect(tigers.showRosterBreakdown).toBe(false);
+    expect(tigers.myCategory).toBeUndefined();
+    expect(tigers.availabilityCounts).toEqual({ available: 4, unavailable: 0, noResponse: 0 });
+  });
+
+  it('shows Core & Tied breakdown to a team Captain/VC on their own team only', async () => {
+    setupMatch({ isCore: true, isTied: true, isViceCaptain: true });
+    const result = (await list()) as any[];
+    const tigers = result.find((f) => f.id === 'tigers-1');
+    const bulls = result.find((f) => f.id === 'bulls-1');
+
+    expect(tigers.showRosterBreakdown).toBe(true);
+    expect(tigers.myCategory).toBe('coreTied');
+    expect(tigers.availabilityCounts).toEqual({
+      available: 4,
+      unavailable: 0,
+      noResponse: 0,
+      coreTiedAvailable: 3, // p1, p2, p3
+      nonCoreTiedAvailable: 1, // p4
+    });
+
+    expect(bulls.showRosterBreakdown).toBe(false);
+    expect(bulls.availabilityCounts).toEqual({ available: 1, unavailable: 0, noResponse: 0 });
+  });
+
+  it('shows Core & Tied breakdown on all fixtures for Admins / Super Admins', async () => {
+    mockIsAdmin = true;
+    setupMatch({ isCore: false, isTied: false });
+    const result = (await list()) as any[];
+    const tigers = result.find((f) => f.id === 'tigers-1');
+    const bulls = result.find((f) => f.id === 'bulls-1');
+
+    expect(tigers.showRosterBreakdown).toBe(true);
+    expect(tigers.myCategory).toBe('nonCoreTied');
+    expect(tigers.availabilityCounts).toEqual({
+      available: 4,
+      unavailable: 0,
+      noResponse: 0,
+      coreTiedAvailable: 2, // p2 (core), p3 (tied)
+      nonCoreTiedAvailable: 2, // p1 (untied), p4 (untied)
+    });
+
+    expect(bulls.showRosterBreakdown).toBe(true);
+    expect(bulls.myCategory).toBeNull();
+    expect(bulls.availabilityCounts).toEqual({
+      available: 1,
+      unavailable: 0,
+      noResponse: 0,
+      coreTiedAvailable: 0,
+      nonCoreTiedAvailable: 1,
+    });
   });
 });

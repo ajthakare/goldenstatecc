@@ -1,8 +1,12 @@
-import { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
-import { getStore } from '@netlify/blobs';
+import type { Handler, HandlerEvent, HandlerContext } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
-import { isCurrentMember } from './_admin-auth';
-import type { Fixture, FixtureAvailability, CoreRosterAssignment, Player } from '../../src/types/player';
+import { isCurrentAdmin, isCurrentMember } from './_admin-auth';
+import type { Fixture, FixtureAvailability, CoreRosterAssignment } from '../../src/types/player';
+import {
+  countCategorizedAvailability,
+  getAvailabilityCategory,
+  isTeamLeadership,
+} from '../../src/utils/rosterCategories';
 import { parseLocalDate, getPacificToday } from './_utils';
 import { readJSON, todayString } from './_profile-stats';
 import { loadSeasonsInPlay } from './_seasons';
@@ -30,8 +34,9 @@ const handle: Handler = async (
       };
     }
 
-    // Get player ID from session
+    // Get player ID from session and check admin privileges once
     const playerId = session.userId;
+    const isAdmin = await isCurrentAdmin(session);
 
     // Calculate date range: today to +7 days (in Pacific Time)
     const today = getPacificToday();
@@ -45,13 +50,27 @@ const handle: Handler = async (
     const seasonData = await Promise.all(
       seasons.map(async (season) => {
         const [coreRoster, fixtures] = await Promise.all([
-          readJSON<CoreRosterAssignment[]>('core-roster', `core-roster-${season.id}`),
+          readJSON<CoreRosterAssignment[]>('core-roster', `core-roster-${season.id}`, { strong: true }),
           readJSON<Fixture[]>('fixtures', `fixtures-${season.id}`),
         ]);
         // A season's fixtures live under its key, so that is their season
         return { season, coreRoster: coreRoster || [], fixtures: (fixtures || []).map((f) => ({ ...f, seasonId: season.id, seasonName: season.name })) };
       })
     );
+
+    // Build per-(season, team) roster lookup for role-gated Core & Tied breakdown
+    const rosterBySeasonTeam = new Map<string, Map<string, CoreRosterAssignment>>();
+    for (const { season, coreRoster } of seasonData) {
+      for (const assignment of coreRoster) {
+        const key = `${season.id}|${assignment.teamName}`;
+        let teamMap = rosterBySeasonTeam.get(key);
+        if (!teamMap) {
+          teamMap = new Map<string, CoreRosterAssignment>();
+          rosterBySeasonTeam.set(key, teamMap);
+        }
+        teamMap.set(assignment.playerId, assignment);
+      }
+    }
 
     // Find player's team assignments (any roster member - core or reserve),
     // keyed "seasonId|team". These decide which fixtures the player can vote
@@ -101,52 +120,55 @@ const handle: Handler = async (
       new Date(a.date).getTime() - new Date(b.date).getTime()
     );
 
-    // Get availability records for these fixtures
-    const availabilityStore = getStore({
-      name: 'fixture-availability',
-      siteID: process.env.SITE_ID || '',
-      token: process.env.NETLIFY_AUTH_TOKEN || '',
-    });
-
-    // Enrich fixtures with availability info
+    // Enrich fixtures with availability info (strong read so recent votes show immediately)
     const enrichedFixtures = await Promise.all(
       upcomingFixtures.map(async (fixture) => {
-        // Get availability record for this fixture
-        const availabilityRecord = (await availabilityStore.get(
+        const availabilityRecord = await readJSON<FixtureAvailability>(
+          'fixture-availability',
           `availability-${fixture.id}`,
-          { type: 'json' }
-        )) as FixtureAvailability | null;
+          { strong: true }
+        );
+
+        const teamRosterMap =
+          rosterBySeasonTeam.get(`${fixture.seasonId}|${fixture.team}`) ||
+          new Map<string, CoreRosterAssignment>();
+        const myAssignment = teamRosterMap.get(playerId);
+        // Only Admins/Super Admins and this team's Captain/Vice Captain see the Core & Tied breakdown
+        const showRosterBreakdown = isAdmin || isTeamLeadership(myAssignment);
 
         // Find player's availability in the record
         let myAvailability: boolean | null = null;
         let submittedAt: string | null = null;
-        let notes: string | null = null;
-        let availabilityCounts = { available: 0, unavailable: 0, noResponse: 0 };
+        let counts = {
+          available: 0,
+          unavailable: 0,
+          noResponse: 0,
+          coreTiedAvailable: 0,
+          nonCoreTiedAvailable: 0,
+        };
 
         if (availabilityRecord) {
-          const playerAvail = availabilityRecord.playerAvailability.find(
-            pa => pa.playerId === playerId
-          );
+          const records = availabilityRecord.playerAvailability || [];
+          const playerAvail = records.find(pa => pa.playerId === playerId);
 
           if (playerAvail) {
             myAvailability = playerAvail.wasAvailable ?? null;
             submittedAt = playerAvail.submittedAt ?? null;
           }
 
-          // Calculate availability counts for the team
-          availabilityCounts = availabilityRecord.playerAvailability.reduce(
-            (counts, pa) => {
-              if (pa.wasAvailable === true) counts.available++;
-              else if (pa.wasAvailable === false) counts.unavailable++;
-              else counts.noResponse++;
-              return counts;
-            },
-            { available: 0, unavailable: 0, noResponse: 0 }
-          );
+          counts = countCategorizedAvailability(records, teamRosterMap);
         }
 
         // Only roster members of the fixture's team can vote (enforced again in member-availability-update)
         const canVote = isOwn(fixture);
+
+        const availabilityCounts = showRosterBreakdown
+          ? counts
+          : {
+              available: counts.available,
+              unavailable: counts.unavailable,
+              noResponse: counts.noResponse,
+            };
 
         return {
           id: fixture.id,
@@ -165,6 +187,10 @@ const handle: Handler = async (
           myAvailability,
           submittedAt,
           canVote,
+          showRosterBreakdown,
+          ...(showRosterBreakdown
+            ? { myCategory: canVote ? getAvailabilityCategory(myAssignment) : null }
+            : {}),
           availabilityCounts,
         };
       })
@@ -172,7 +198,10 @@ const handle: Handler = async (
 
     return {
       statusCode: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      },
       body: JSON.stringify(enrichedFixtures),
     };
   } catch (error) {
