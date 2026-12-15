@@ -148,7 +148,14 @@ const username = session.username || '';
   const AREA_LABEL: Record<string, string> = { api: 'Request', auth: 'Sign-in' };
   const areaLabel = (a: string) => AREA_LABEL[a] || a.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
   const who = (e: Ev) => (e.actor ? players[e.actor.id] || e.actor.id : 'Visitor');
+  const EVENT_LABEL: Record<string, string> = {
+    'auth.login.succeeded': 'Signed in',
+    'auth.login.failed': 'Sign-in failed',
+    'auth.logout.completed': 'Signed out',
+    'api.request.failed': 'Request failed',
+  };
   const what = (e: Ev) => {
+    if (EVENT_LABEL[e.event]) return EVENT_LABEL[e.event];
     const [, object, verb] = e.event.split('.');
     return `${areaLabel(area(e))}: ${(object || '').replace(/-/g, ' ')} ${(verb || '').replace(/-/g, ' ')}`.trim();
   };
