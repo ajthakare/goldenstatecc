@@ -7,8 +7,13 @@
  *   daily/<day>.summary.json           totals for the day (DailySummary)
  *   monthly/<YYYY-MM>.json             the month's daily totals added up
  *
- * Everything outside raw/ is rebuilt from raw/, so running a day again (or
- * after a bug fix) just overwrites it. Raw blobs are kept; retention comes later.
+ * Everything outside raw/ is rebuilt from raw/ (plus the day's existing daily
+ * file, since old raw blobs get removed), so running a day again just overwrites it.
+ *
+ * Retention (pruneAnalytics, run by the nightly job): analytics raw blobs (one per
+ * page visit) go once the day is RAW_KEEP_DAYS old and has its daily file; the
+ * daily file, with every visit, goes after DETAIL_KEEP_DAYS (about 13 months).
+ * Daily and monthly totals stay. The audit trail is the club's record: all kept.
  */
 import type { Stream, TelemetryEvent } from '../envelope';
 import { clubDay } from './config';
@@ -18,7 +23,13 @@ export interface RollupStore {
   list(options: { prefix: string }): Promise<{ blobs: { key: string }[] }>;
   get(key: string, options: { type: 'text' }): Promise<string | null>;
   set(key: string, value: string): Promise<unknown>;
+  delete?(key: string): Promise<unknown>;
 }
+
+export const RAW_KEEP_DAYS = 35;
+export const DETAIL_KEEP_DAYS = 400;
+/** Deletes per night at most, so the job stays short; the rest go the next nights */
+export const PRUNE_MAX_DELETES = 1000;
 
 export type Counts = Record<string, number>;
 
@@ -37,8 +48,16 @@ export interface DailySummary {
   lastSeen: Record<string, string>;
   /** Analytics: page.viewed per route pattern */
   pageViews: Counts;
+  /** Analytics: page.viewed per channel (website, web apps, iPhone / Android app) */
+  viewsByChannel: Counts;
+  /** Analytics: page.viewed per signed-in player id */
+  viewsByActor: Counts;
+  /** Analytics: time on page (page.left visibleMs) added up per route pattern */
+  msByPage: Counts;
   /** Analytics: ui.clicked per control */
   clicks: Counts;
+  /** Audit: events that didn't work (outcome not ok), per function (fn, or the event name) */
+  problemsByFn: Counts;
   /** Different signed-in players, and different visitor ids (visitor ids change daily) */
   members: number;
   visitors: number;
@@ -116,7 +135,7 @@ const bump = (counts: Counts, key: string | undefined, by = 1) => {
 export function summarize(day: string, stream: Stream, events: TelemetryEvent[], now = new Date()): DailySummary {
   const s: DailySummary = {
     day, stream, events: events.length,
-    byEvent: {}, byChannel: {}, byOs: {}, byOutcome: {}, byActor: {}, lastSeen: {}, pageViews: {}, clicks: {},
+    byEvent: {}, byChannel: {}, byOs: {}, byOutcome: {}, byActor: {}, lastSeen: {}, pageViews: {}, viewsByChannel: {}, viewsByActor: {}, msByPage: {}, clicks: {}, problemsByFn: {},
     members: 0, visitors: 0, builtAt: now.toISOString(),
   };
   const visitors = new Set<string>();
@@ -131,8 +150,14 @@ export function summarize(day: string, stream: Stream, events: TelemetryEvent[],
     } else if (e.anonId) {
       visitors.add(e.anonId);
     }
-    if (e.event === 'page.viewed') bump(s.pageViews, e.page);
+    if (e.event === 'page.viewed') {
+      bump(s.pageViews, e.page);
+      if (e.page) bump(s.viewsByChannel, e.client?.channel);
+      if (e.page && e.actor?.id) bump(s.viewsByActor, e.actor.id);
+    }
+    if (e.event === 'page.left' && typeof e.props?.visibleMs === 'number') bump(s.msByPage, e.page, Math.max(0, e.props.visibleMs));
     if (e.event === 'ui.clicked' && typeof e.props?.control === 'string') bump(s.clicks, e.props.control);
+    if (e.outcome && e.outcome !== 'ok') bump(s.problemsByFn, e.fn || e.event);
   }
   s.members = Object.keys(s.byActor).length;
   s.visitors = visitors.size;
@@ -142,10 +167,10 @@ export function summarize(day: string, stream: Stream, events: TelemetryEvent[],
 export function mergeMonth(month: string, stream: Stream, days: DailySummary[], now = new Date()): MonthlySummary {
   const m: MonthlySummary = {
     month, stream, days: days.map((d) => d.day).sort(), events: 0,
-    byEvent: {}, byChannel: {}, byOs: {}, byOutcome: {}, byActor: {}, lastSeen: {}, pageViews: {}, clicks: {},
+    byEvent: {}, byChannel: {}, byOs: {}, byOutcome: {}, byActor: {}, lastSeen: {}, pageViews: {}, viewsByChannel: {}, viewsByActor: {}, msByPage: {}, clicks: {}, problemsByFn: {},
     members: 0, visitorDays: 0, builtAt: now.toISOString(),
   };
-  const counted = ['byEvent', 'byChannel', 'byOs', 'byOutcome', 'byActor', 'pageViews', 'clicks'] as const;
+  const counted = ['byEvent', 'byChannel', 'byOs', 'byOutcome', 'byActor', 'pageViews', 'viewsByChannel', 'viewsByActor', 'msByPage', 'clicks', 'problemsByFn'] as const;
   for (const d of days) {
     m.events += d.events;
     m.visitorDays += d.visitors;
@@ -159,7 +184,9 @@ export function mergeMonth(month: string, stream: Stream, days: DailySummary[], 
 /** Rebuild one day's daily file and totals, then its month. Returns the day's totals. */
 export async function rollupDay(store: RollupStore, stream: Stream, day: string, now = new Date()): Promise<DailySummary> {
   if (!DAY.test(day)) throw new Error(`Not a day: ${day}`);
-  const events = await readRawDay(store, day);
+  // Merge the existing daily file: raw blobs older than RAW_KEEP_DAYS are gone
+  const existing = parseNdjson(await store.get(dailyKey(day), { type: 'text' }));
+  const events = sortAndDedupe([...existing, ...(await readRawDay(store, day))]);
   const summary = summarize(day, stream, events, now);
   await store.set(dailyKey(day), events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''));
   await store.set(summaryKey(day), JSON.stringify(summary));
@@ -203,4 +230,31 @@ export async function daysToRollUp(store: RollupStore, now = new Date(), lookbac
 export async function readDay(store: RollupStore, day: string): Promise<TelemetryEvent[]> {
   const daily = await store.get(dailyKey(day), { type: 'text' });
   return daily !== null ? parseNdjson(daily) : readRawDay(store, day);
+}
+
+/**
+ * Retention for the analytics store (see the header). Looks at a 30-day window past
+ * each limit, so a missed night is caught up. Returns what it deleted.
+ */
+export async function pruneAnalytics(store: RollupStore, now = new Date(), maxDeletes = PRUNE_MAX_DELETES) {
+  const done = { raw: 0, detail: 0 };
+  if (!store.delete) return done;
+  const dayAgo = (n: number) => clubDay(new Date(now.getTime() - n * 86_400_000));
+  const window = (from: number) => Array.from({ length: 30 }, (_, i) => dayAgo(from + i));
+
+  for (const day of window(RAW_KEEP_DAYS)) {
+    if (done.raw >= maxDeletes) break;
+    if ((await store.get(dailyKey(day), { type: 'text' })) === null) continue; // never before its daily file exists
+    const { blobs } = await store.list({ prefix: `raw/${day}/` });
+    const keys = blobs.map((b) => b.key).slice(0, maxDeletes - done.raw);
+    await mapLimit(keys, READ_CONCURRENCY, (k) => store.delete!(k));
+    done.raw += keys.length;
+  }
+  for (const day of window(DETAIL_KEEP_DAYS)) {
+    if (done.raw + done.detail >= maxDeletes) break;
+    if ((await store.get(dailyKey(day), { type: 'text' })) === null) continue;
+    await store.delete(dailyKey(day));
+    done.detail++;
+  }
+  return done;
 }

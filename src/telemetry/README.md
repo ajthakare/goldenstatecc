@@ -40,17 +40,40 @@ storage; there is no third-party analytics service.
 `schedule-telemetry-rollup` (09:30 UTC) runs `src/telemetry/server/rollup.ts`
 for both stores:
 
-    raw/<day>/*.ndjson        source of truth, never changed or deleted (yet)
+    raw/<day>/*.ndjson        written by the sink, never changed
     daily/<day>.ndjson        every event of the day, oldest first, duplicate ids dropped
     daily/<day>.summary.json  totals: per event, channel, OS, outcome, player (+ last seen),
-                              page views per route, clicks per control, members, visitors
+                              page views per route / channel / player, time on page,
+                              clicks per control, problems per function, members, visitors
     monthly/<YYYY-MM>.json    the month's daily totals added up
 
 It does yesterday every night, plus any of the last 7 days that have raw
-events but no totals (a missed run). Everything outside `raw/` is rebuilt from
-`raw/`, so running a day again just overwrites it: call `rollupDay(store,
-stream, day)` from a local script to rebuild a day after a fix. Readers use
-`readDay()`: the daily file if it exists, else the raw blobs (today).
+events but no totals (a missed run). A day is rebuilt from `raw/` plus its
+existing daily file (old raw blobs get deleted, see Retention), so running it
+again just overwrites it: call `rollupDay(store, stream, day)` from a local
+script. Readers use `readDay()`: the daily file if it exists, else the raw
+blobs (today).
+
+### Retention
+
+The same job then runs `pruneAnalytics()` on the `analytics` store only:
+
+- raw blobs (one per page visit) are deleted once the day is 35 days old **and**
+  has its daily file;
+- the daily file (every visit) is deleted after 400 days (about 13 months);
+- daily and monthly totals are kept. At most 1,000 deletes a night.
+
+The `audit-trail` store is the club's record of changes and is kept in full.
+
+### Insights
+
+`/admin/insights` (super admins) reads `insights-get` (`?days=7..92`): the
+analytics daily totals (today and not-yet-rolled-up days from raw), the audit
+events of the period, and the monthly totals for last seen. Added up by
+`src/telemetry/server/insights.ts`: members active and last seen, views per
+page / device, average time on page, tracked buttons (unused ones too), votes
+and practice replies as a share of members, what failed. Player profile views
+are a total only, never per player.
 
 ## Layout
 
