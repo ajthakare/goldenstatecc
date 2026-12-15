@@ -87,26 +87,27 @@ const username = session.username || '';
   </div>
 </AdminLayout>
 
-<style>
-  .filters { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
-  .filter-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
-  .filter-row .form-group { margin: 0; min-width: 140px; }
-  .filter-row .grow { flex: 1; min-width: 200px; }
-  .result-note { color: #6b6460; font-size: 13px; margin: 0 0 12px; }
-  .activity-table td { vertical-align: top; font-size: 14px; }
-  .activity-table .when { white-space: nowrap; color: #6b6460; }
-  .activity-table .what-name { font-weight: 600; }
-  .activity-table .what-detail { color: #6b6460; font-size: 13px; margin-top: 2px; word-break: break-word; }
-  .activity-table .device { white-space: nowrap; color: #6b6460; font-size: 13px; }
-  .activity-table tr.day-row td { background: #FAF7F2; font-weight: 700; font-size: 13px; color: #1A1614; }
-  .activity-table tr.event-row { cursor: pointer; }
-  .activity-table tr.details-row td { background: #FAF7F2; }
-  .activity-table pre { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
-  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
-  .pill-ok { background: #E7F3EA; color: #23663A; }
-  .pill-error { background: #FBE7E6; color: #8C1D18; }
-  .pill-denied { background: #FFF3D6; color: #7A5A00; }
-  .pill-invalid { background: #EEEAF6; color: #4B3A7A; }
+<!-- Global (but only under .activity-page): the table rows are built by the script, which scoped styles don't reach -->
+<style is:global>
+  .activity-page .filters { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+  .activity-page .filter-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .activity-page .filter-row .form-group { margin: 0; min-width: 140px; }
+  .activity-page .filter-row .grow { flex: 1; min-width: 200px; }
+  .activity-page .result-note { color: #6b6460; font-size: 13px; margin: 0 0 12px; }
+  .activity-page .activity-table td { vertical-align: top; font-size: 14px; }
+  .activity-page .activity-table .when { white-space: nowrap; color: #6b6460; }
+  .activity-page .activity-table .what-name { font-weight: 600; }
+  .activity-page .activity-table .what-detail { color: #6b6460; font-size: 13px; margin-top: 2px; word-break: break-word; }
+  .activity-page .activity-table .device { white-space: nowrap; color: #6b6460; font-size: 13px; }
+  .activity-page .activity-table tr.day-row td { background: #FAF7F2; font-weight: 700; font-size: 13px; color: #1A1614; }
+  .activity-page .activity-table tr.event-row { cursor: pointer; }
+  .activity-page .activity-table tr.details-row td { background: #FAF7F2; }
+  .activity-page .activity-table pre { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .activity-page .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .activity-page .pill-ok { background: #E7F3EA; color: #23663A; }
+  .activity-page .pill-error { background: #FBE7E6; color: #8C1D18; }
+  .activity-page .pill-denied { background: #FFF3D6; color: #7A5A00; }
+  .activity-page .pill-invalid { background: #EEEAF6; color: #4B3A7A; }
 </style>
 
 <script>
@@ -144,7 +145,8 @@ const username = session.username || '';
     new Date(ts).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' });
 
   const area = (e: Ev) => e.event.split('.')[0];
-  const areaLabel = (a: string) => a.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const AREA_LABEL: Record<string, string> = { api: 'Request', auth: 'Sign-in' };
+  const areaLabel = (a: string) => AREA_LABEL[a] || a.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
   const who = (e: Ev) => (e.actor ? players[e.actor.id] || e.actor.id : 'Visitor');
   const what = (e: Ev) => {
     const [, object, verb] = e.event.split('.');
