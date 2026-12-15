@@ -31,9 +31,26 @@ storage; there is no third-party analytics service.
   target, never the actor, no email); the logout pages record `auth.logout.completed`.
 - After about a week of both, the cutover PR replaces `addAuditLog` with
   `audit()` and retires `/admin/audit-logs` (tracker: "Run old and new audit side by side").
-- `audit-trail` isn't in `backup-weekly` yet: one blob per event would make the
-  backup's one-by-one reads grow without limit. It goes in once the nightly
-  rollup writes daily files; until then the old `audit-logs` is backed up.
+- `/admin/activity` (super admins) reads the audit stream through `activity-list`.
+- `backup-weekly` keeps `audit-trail`'s rollup files (`daily/`, `monthly/`),
+  not `raw/` (one blob per event would grow the backup's reads without limit).
+
+### Nightly rollup
+
+`schedule-telemetry-rollup` (09:30 UTC) runs `src/telemetry/server/rollup.ts`
+for both stores:
+
+    raw/<day>/*.ndjson        source of truth, never changed or deleted (yet)
+    daily/<day>.ndjson        every event of the day, oldest first, duplicate ids dropped
+    daily/<day>.summary.json  totals: per event, channel, OS, outcome, player (+ last seen),
+                              page views per route, clicks per control, members, visitors
+    monthly/<YYYY-MM>.json    the month's daily totals added up
+
+It does yesterday every night, plus any of the last 7 days that have raw
+events but no totals (a missed run). Everything outside `raw/` is rebuilt from
+`raw/`, so running a day again just overwrites it: call `rollupDay(store,
+stream, day)` from a local script to rebuild a day after a fix. Readers use
+`readDay()`: the daily file if it exists, else the raw blobs (today).
 
 ## Layout
 
@@ -47,6 +64,7 @@ server/sink.ts        storage adapter (Blobs, one NDJSON blob per batch / audit 
 server/audit.ts       audit(), legacy addAuditLog mapping, email redaction, logout
 server/withTelemetry.ts  handler wrapper: request context + failure events
 server/context.ts     the current request (AsyncLocalStorage)
+server/rollup.ts      nightly rollup (daily files, totals) and readDay()
 server/config.ts      env switches, club day
 ```
 

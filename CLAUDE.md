@@ -171,9 +171,10 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `schedule-statistics` | Mon 3 AM | Recalculates admin statistics + profile stats/badges (past fixtures only) |
 | `sync-social-feed` | Every 6h (:00 UTC) | Pulls Instagram + YouTube into `social-feed`; refreshes the Instagram token itself |
 | `schedule-club-feed` | Every 6h (:15 UTC) | Rebuilds the stored Club Feed |
+| `schedule-telemetry-rollup` | Daily 1:30 AM (2:30 in summer) | Telemetry: yesterday's raw events → `daily/<day>.ndjson` + totals, then monthly totals, in `analytics` and `audit-trail`; catches up missed days (last 7). Rebuilt from raw, nothing deleted |
 | `schedule-overlay-clear` | Sun 11 PM | Clears the stream overlay match IDs so next weekend's streams start without a ticker |
 
-`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state) `analytics` (raw usage events, too big for the one-file backup) and `audit-trail` (one blob per event; added once the rollup writes daily files) aren't in it. Add new stores there.
+`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state) `analytics` (raw usage events, too big for the one-file backup) aren't in it. `audit-trail` is, but only its rollup files (`daily/`, `monthly/`), not the one-blob-per-event `raw/`. Add new stores there.
 
 ## Live Score and Streaming Overlays
 
@@ -191,7 +192,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 - To track a click: add the control to `TRACKED_CONTROLS` and put `data-track` on the element (`tests/unit/telemetry.test.ts` checks both)
 - Native app: will send `X-GSCC-Client: ios|android/<version>` and screen views (tracker item)
 - Audit stream: `addAuditLog` writes the old `audit-logs` list AND an `audit-trail` event (name from `LEGACY_AUDIT_ACTIONS`); a new action must be added there. Every function is exported as `withTelemetry('<name>', handle)` (request context + `api.request.failed`); `tests/unit/telemetry-audit.test.ts` checks both. Sign-in/out record `auth.login.*` / `auth.logout.completed`
-- Later PRs: nightly rollup, `/admin/activity`, `/admin/insights`, then the cutover that removes `addAuditLog` and `/admin/audit-logs`
+- Nightly rollup (`schedule-telemetry-rollup`, `src/telemetry/server/rollup.ts`) and `/admin/activity` are built. Later PRs: native app header/screens, `/admin/insights`, then the cutover that removes `addAuditLog` and `/admin/audit-logs`
 - Switches: `TELEMETRY_ENABLED`, `TELEMETRY_SAMPLE`, `TELEMETRY_DEV` (off under `netlify dev` unless set, since dev writes production Blobs)
 
 ## Admin System
@@ -218,7 +219,8 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `/admin/rules` | Rules Assistant (see below) |
 | `/admin/stream` | Live Stream: set or clear each team's CricClubs match ID for its stream overlay, copy the overlay and ticker links |
 | `/admin/highlights` | Highlights Studio (Super Admins + admins holding the `Social Media Manager` club role only; `/highlights` redirects here; hidden from general admins): dispatches and tracks 9:16 Instagram Highlights Reel renders via `highlights-jobs` (`kchetan/cricket-highlights` `render-reel.yml`), with live step progress, server-proxied console logs, signed direct artifact downloads, and artifact cleanup |
-| `/admin/audit-logs` | Super admin only: browse by month, search, delete old logs |
+| `/admin/activity` | Super admin only: the telemetry audit stream (`activity-list`, up to 31 days): who did what, result (worked / refused / invalid / error), page, device (website, web apps, iOS/Android app); filter by person, area, result, device; tap a row for details. Replaces Audit Logs after the side-by-side week |
+| `/admin/audit-logs` | Super admin only: browse by month, search, delete old logs (retiring, see `/admin/activity`) |
 
 ### Winter Check-In / Summer feedback
 
@@ -268,7 +270,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `submission-metadata` | Review status for contact form submissions (the submissions themselves are in Netlify Forms) |
 | `finance` | Per-season Finance V1 docs (`season-<seasonId>` + `seasons-index`): integer cents (`amountCents`), budget, dues, ledger, soft-voids & permanent edit history (`src/types/finance.ts`, `src/utils/finance.ts`). Backed up weekly by `backup-weekly` |
 | `audit-logs` | Admin action audit trail, by month (being replaced by telemetry, see below) |
-| `audit-trail` | Telemetry audit stream: one NDJSON blob per event, `raw/<Pacific day>/...`. Written next to `audit-logs` while both run side by side |
+| `audit-trail` | Telemetry audit stream: one NDJSON blob per event, `raw/<Pacific day>/...`, plus nightly `daily/` and `monthly/` rollups. Written next to `audit-logs` while both run side by side; read by `/admin/activity` |
 | `analytics` | Telemetry: page views, time on page, tracked clicks as raw NDJSON, `raw/<Pacific day>/<time>-<random>.ndjson` (`src/telemetry/`) |
 
 Sessions aren't stored: they're signed JWTs in a cookie.
