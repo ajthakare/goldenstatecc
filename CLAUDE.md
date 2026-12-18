@@ -220,7 +220,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `/admin/stream` | Live Stream: set or clear each team's CricClubs match ID for its stream overlay, copy the overlay and ticker links |
 | `/admin/highlights` | Highlights Studio (Super Admins + admins holding the `Social Media Manager` club role only; `/highlights` redirects here; hidden from general admins): dispatches and tracks 9:16 Instagram Highlights Reel renders via `highlights-jobs` (`kchetan/cricket-highlights` `render-reel.yml`), with live step progress, server-proxied console logs, signed direct artifact downloads, and artifact cleanup |
 | `/admin/activity` | Super admin only: the telemetry audit stream (`activity-list`, up to 31 days): who did what, result (worked / refused / invalid / error), page, device (website, web apps, iOS/Android app); filter by person, area, result, device; tap a row for details. Replaced Audit Logs (`/admin/audit-logs` redirects here) |
-| `/admin/insights` | Super admin only: usage (`insights-get`, 7/30/90 days): members active and last seen, page and screen views by page and device, time on page, tracked buttons, votes and practice replies as a share of members, what failed. Profile views are totals only |
+| `/admin/insights` | Super admin only: usage (`insights-get`, 7/30/90 days): how many members are active, page and screen views by page and device, time on page, tracked buttons, votes and practice replies as a share of members, what failed. Club totals only: nothing per member (no names, last seen or per-person counts), profile views included |
 
 ### Winter Check-In / Summer feedback
 

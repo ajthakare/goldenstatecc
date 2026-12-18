@@ -11,8 +11,8 @@ import {
 import { buildInsights } from '../../src/telemetry/server/insights';
 
 /**
- * Usage for /admin/insights: page and screen visits, devices, features, members' last seen,
- * votes and replies, and what failed. GET ?days=7..92 (default 30, ending today, Pacific).
+ * Usage for /admin/insights: page and screen visits, devices, features, how many members
+ * are active, votes and replies, and what failed. Club totals only, nothing per member. GET ?days=7..92 (default 30, ending today, Pacific).
  * Super admins only (club data, never shared outside the club).
  */
 export const MAX_DAYS = 92;
@@ -40,19 +40,16 @@ export function lastDays(count: number, now = new Date()): string[] {
   return days;
 }
 
-/** Monthly totals of a store: last seen per player, and the first day with data */
-async function history(store: RollupStore) {
+/** First day a store has data, from its monthly totals */
+async function since(store: RollupStore): Promise<string | null> {
   const { blobs } = await store.list({ prefix: 'monthly/' });
   const months = await Promise.all(blobs.map((b) => store.get(b.key, { type: 'text' }).then((t) => parse<MonthlySummary>(t))));
-  const lastSeen: Record<string, string> = {};
-  let since: string | null = null;
+  let first: string | null = null;
   for (const m of months) {
-    if (!m) continue;
-    for (const [id, ts] of Object.entries(m.lastSeen || {})) if (!lastSeen[id] || lastSeen[id] < ts) lastSeen[id] = ts;
-    const first = m.days?.[0];
-    if (first && (!since || first < since)) since = first;
+    const d = m?.days?.[0];
+    if (d && (!first || d < first)) first = d;
   }
-  return { lastSeen, since };
+  return first;
 }
 
 /** Read both stores and add them up (also used by local-debug checks) */
@@ -64,7 +61,7 @@ export async function loadInsights(asked: number, now = new Date()) {
   const days = lastDays(asked, now);
   const recent = new Set(lastDays(RAW_FALLBACK_DAYS, now));
 
-  const [summaries, auditDays, analyticsHistory, auditHistory, players] = await Promise.all([
+  const [summaries, auditDays, analyticsSince, auditSince, players] = await Promise.all([
     Promise.all(days.map(async (day): Promise<DailySummary | null> => {
       const built = parse<DailySummary>(await analytics.get(summaryKey(day), { type: 'text' }));
       if (built) return built;
@@ -73,25 +70,21 @@ export async function loadInsights(asked: number, now = new Date()) {
       return events.length ? summarize(day, 'analytics', events, now) : null;
     })),
     Promise.all(days.map((day) => readDay(audit, day))),
-    history(analytics),
-    history(audit),
+    since(analytics),
+    since(audit),
     loadPlayers(),
   ]);
 
-  const lastSeen = { ...auditHistory.lastSeen };
-  for (const [id, ts] of Object.entries(analyticsHistory.lastSeen)) if (!lastSeen[id] || lastSeen[id] < ts) lastSeen[id] = ts;
   const present = summaries.filter((s): s is DailySummary => !!s);
 
   const insights = buildInsights({
     days,
     analytics: present,
     audit: auditDays.flat(),
-    lastSeen,
-    // Names only, no contact details
-    members: players.filter(isListedMember).map((p) => ({ id: p.id, name: `${p.firstName || ''} ${p.lastName || ''}`.trim() || p.id })),
-    analyticsSince: analyticsHistory.since ?? present[0]?.day ?? null,
-    auditSince: auditHistory.since,
-    now,
+    // Ids only, to count the club's members: nothing per member leaves this function
+    memberIds: players.filter(isListedMember).map((p) => p.id),
+    analyticsSince: analyticsSince ?? present[0]?.day ?? null,
+    auditSince,
   });
   return insights;
 }
