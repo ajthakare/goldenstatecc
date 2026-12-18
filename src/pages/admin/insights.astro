@@ -17,7 +17,7 @@ const username = session.username || '';
   <div class="insights-page">
     <div class="page-header">
       <h1 class="page-title">Insights</h1>
-      <p class="page-description">How members use the website and apps: who's active, which pages and devices, votes and replies, and what failed. Who changed what is on Activity.</p>
+      <p class="page-description">How the club uses the website and apps: how many members are active, which pages and devices, votes and replies, and what failed. Club totals only, never per member. Who changed what is on Activity.</p>
     </div>
 
     <div class="card filters">
@@ -86,27 +86,6 @@ const username = session.username || '';
         </div>
       </div>
 
-      <div class="card section">
-        <h2 class="section-title">Members</h2>
-        <div class="recency" id="recency"></div>
-        <div class="filter-row">
-          <input type="search" id="member-search" class="form-input" placeholder="Find a member…" />
-          <select id="member-filter" class="form-select">
-            <option value="">Everyone</option>
-            <option value="week">Seen this week</option>
-            <option value="month">Seen 7–30 days ago</option>
-            <option value="older">Not seen for 30+ days</option>
-            <option value="never">Never seen</option>
-          </select>
-        </div>
-        <div class="table-container">
-          <table class="data-table compact">
-            <thead><tr><th>Member</th><th>Last seen</th><th class="num">Views</th><th class="num">Changes</th></tr></thead>
-            <tbody id="members"></tbody>
-          </table>
-        </div>
-        <p class="section-note">Last seen is any page, screen or change since records began. Views and changes are for the period.</p>
-      </div>
     </div>
   </div>
 </AdminLayout>
@@ -134,11 +113,6 @@ const username = session.username || '';
   .insights-page .num { text-align: right; white-space: nowrap; }
   .insights-page .muted { color: #6b6460; }
   .insights-page .empty { color: #6b6460; font-size: 14px; }
-  .insights-page .recency { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-  .insights-page .recency .chip { background: #FAF7F2; border: 1px solid #E9E4DD; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
-  .insights-page .recency .chip strong { font-size: 16px; margin-right: 4px; }
-  .insights-page .filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-  .insights-page .filter-row .form-input { flex: 1; min-width: 180px; }
 </style>
 
 <script>
@@ -152,8 +126,6 @@ const username = session.username || '';
     responses: { event: string; label: string; count: number; people: number; rate: number }[];
     outcomes: Record<string, number>;
     problems: { fn: string; count: number; last: string }[];
-    recency: { week: number; month: number; older: number; never: number };
-    members: { id: string; name: string; lastSeen: string | null; views: number; changes: number }[];
   };
 
   const CHANNEL_LABEL: Record<string, string> = {
@@ -183,11 +155,6 @@ const username = session.username || '';
     if (d < 30) return `${d} days ago`;
     return new Date(ts).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', year: 'numeric' });
   };
-  const bucket = (ts: string | null) => {
-    if (!ts) return 'never';
-    const d = (Date.now() - Date.parse(ts)) / 86_400_000;
-    return d < 7 ? 'week' : d < 30 ? 'month' : 'older';
-  };
   const meter = (label: string, value: string, pct: number) =>
     `<div class="meter"><div class="meter-head"><span>${esc(label)}</span><span class="value">${esc(value)}</span></div>` +
     `<div class="meter-track"><div class="meter-fill" style="width:${Math.max(0, Math.min(100, pct))}%"></div></div></div>`;
@@ -195,18 +162,6 @@ const username = session.username || '';
     list.length
       ? list.map((p) => `<tr><td>${esc(p.page)}</td><td class="num">${n(p.views)}</td><td class="num">${p.avgSeconds ? seconds(p.avgSeconds) : '–'}</td></tr>`).join('')
       : '<tr><td colspan="3" class="empty">No page views yet</td></tr>';
-
-  let data: Insights | null = null;
-
-  function renderMembers() {
-    if (!data) return;
-    const q = $<HTMLInputElement>('member-search').value.trim().toLowerCase();
-    const f = $<HTMLSelectElement>('member-filter').value;
-    const list = data.members.filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!f || bucket(m.lastSeen) === f));
-    $('members').innerHTML = list.length
-      ? list.map((m) => `<tr><td>${esc(m.name)}</td><td class="${m.lastSeen ? '' : 'muted'}">${esc(ago(m.lastSeen))}</td><td class="num">${n(m.views)}</td><td class="num">${n(m.changes)}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="empty">No members match</td></tr>';
-  }
 
   function render(d: Insights) {
     const t = d.totals;
@@ -249,14 +204,6 @@ const username = session.username || '';
     $('problems').innerHTML = d.problems.length
       ? d.problems.map((p) => `<tr><td>${esc(p.fn)}</td><td class="num">${n(p.count)}</td><td class="muted">${esc(ago(p.last))}</td></tr>`).join('')
       : '<tr><td colspan="3" class="empty">Nothing failed</td></tr>';
-
-    const r = d.recency;
-    $('recency').innerHTML =
-      `<span class="chip"><strong>${r.week}</strong>seen this week</span>` +
-      `<span class="chip"><strong>${r.month}</strong>7–30 days ago</span>` +
-      `<span class="chip"><strong>${r.older}</strong>not for 30+ days</span>` +
-      `<span class="chip"><strong>${r.never}</strong>never</span>`;
-    renderMembers();
   }
 
   async function load() {
@@ -267,8 +214,7 @@ const username = session.username || '';
       const res = await fetch(`/.netlify/functions/insights-get?days=${$<HTMLSelectElement>('days').value}`, { credentials: 'same-origin' });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || `Failed (${res.status})`);
-      data = body as Insights;
-      render(data);
+      render(body as Insights);
       stateEl.hidden = true;
       contentEl.hidden = false;
     } catch (error) {
@@ -277,7 +223,5 @@ const username = session.username || '';
   }
 
   $('days').addEventListener('change', load);
-  $('member-search').addEventListener('input', renderMembers);
-  $('member-filter').addEventListener('change', renderMembers);
   load();
 </script>

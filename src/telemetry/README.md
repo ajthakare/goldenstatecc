@@ -69,11 +69,14 @@ The `audit-trail` store is the club's record of changes and is kept in full.
 
 `/admin/insights` (super admins) reads `insights-get` (`?days=7..92`): the
 analytics daily totals (today and not-yet-rolled-up days from raw), the audit
-events of the period, and the monthly totals for last seen. Added up by
-`src/telemetry/server/insights.ts`: members active and last seen, views per
-page / device, average time on page, tracked buttons (unused ones too), votes
-and practice replies as a share of members, what failed. Player profile views
-are a total only, never per player.
+events of the period, and the monthly totals for the first day with data.
+Added up by `src/telemetry/server/insights.ts`: how many members are active,
+views per page / device, average time on page, tracked buttons (unused ones
+too), votes and practice replies as a share of members, what failed.
+
+Club totals only: Insights shows nothing per member (no names, no one's last
+seen, views or changes; removed 18 Dec 2026 for players' privacy). Player
+profile views are a total only. Who changed what is on Activity.
 
 ## Layout
 

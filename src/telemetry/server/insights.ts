@@ -2,14 +2,13 @@
  * /admin/insights: how the club uses the website and apps, added up from the
  * nightly daily totals (analytics) and the audit events (audit-trail).
  * Pure: the function insights-get reads the stores and passes the pieces in.
- * Club data, super admins only; profile views are totals, never per player.
+ * Club data, super admins only. Totals only: nothing here is per member
+ * (no names, no one's last seen or view counts), and profile views are totals.
  */
 import type { TelemetryEvent } from '../envelope';
 import { TRACKED_CONTROLS } from '../catalog';
 import type { Counts, DailySummary } from './rollup';
 import { clubDay } from './config';
-
-export interface InsightsMember { id: string; name: string }
 
 export interface InsightsInput {
   /** Club days in the range, oldest first */
@@ -18,14 +17,11 @@ export interface InsightsInput {
   analytics: DailySummary[];
   /** Audit events in the range */
   audit: TelemetryEvent[];
-  /** Last time each player was seen, all time (monthly totals of both streams) */
-  lastSeen: Record<string, string>;
-  /** Members listed in the club directory (active, registered) */
-  members: InsightsMember[];
+  /** Ids of the members listed in the club directory (active, registered), to count them; no names */
+  memberIds: string[];
   /** First day each stream has data */
   analyticsSince: string | null;
   auditSince: string | null;
-  now?: Date;
 }
 
 /** Audit events that are members answering: votes and practice replies */
@@ -43,7 +39,6 @@ const add = (into: Counts, from: Counts | undefined) => {
 const sorted = (c: Counts) => Object.entries(c).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 
 export function buildInsights(input: InsightsInput) {
-  const now = input.now ?? new Date();
   const byDay = new Map(input.analytics.map((s) => [s.day, s]));
   const auditByDay = new Map<string, TelemetryEvent[]>();
   for (const e of input.audit) {
@@ -54,7 +49,6 @@ export function buildInsights(input: InsightsInput) {
 
   const pageViews: Counts = {}, msByPage: Counts = {}, clicks: Counts = {}, viewsByChannel: Counts = {};
   const activeIds = new Set<string>();
-  const viewsByActor: Counts = {}, changesByActor: Counts = {};
   let visitorDays = 0;
 
   const series = input.days.map((day) => {
@@ -69,11 +63,9 @@ export function buildInsights(input: InsightsInput) {
       add(clicks, a.clicks);
       // Daily totals from before viewsByChannel existed: all analytics events per channel
       add(viewsByChannel, a.viewsByChannel ?? a.byChannel);
-      add(viewsByActor, a.viewsByActor ?? a.byActor);
       visitorDays += a.visitors || 0;
     }
     const changes = ev.filter((e) => !NOT_CHANGES.test(e.event) && e.outcome !== 'denied' && e.outcome !== 'invalid');
-    for (const e of changes) if (e.actor?.id) changesByActor[e.actor.id] = (changesByActor[e.actor.id] || 0) + 1;
     return {
       day,
       views: Object.values(a?.pageViews || {}).reduce((n, v) => n + v, 0),
@@ -97,13 +89,13 @@ export function buildInsights(input: InsightsInput) {
     .sort((a, b) => b.clicks - a.clicks || a.control.localeCompare(b.control));
 
   // Members answering: how many votes / replies, and how many different people
-  const memberIds = new Set(input.members.map((m) => m.id));
+  const memberIds = new Set(input.memberIds);
   const responses = Object.entries(RESPONSE_EVENTS).map(([event, label]) => {
     const list = input.audit.filter((e) => e.event === event && e.outcome !== 'denied' && e.outcome !== 'invalid');
     const people = new Set(list.map((e) => e.actor?.id).filter((id): id is string => !!id && memberIds.has(id)));
     return {
       event, label, count: list.length, people: people.size,
-      rate: input.members.length ? Math.round((people.size / input.members.length) * 100) : 0,
+      rate: input.memberIds.length ? Math.round((people.size / input.memberIds.length) * 100) : 0,
     };
   });
 
@@ -122,28 +114,6 @@ export function buildInsights(input: InsightsInput) {
   const checked = Object.values(outcomes).reduce((n, v) => n + v, 0);
   const problems = checked - (outcomes.ok || 0);
 
-  // Members: last seen (all time), and what they did in the range
-  const lastSeen = { ...input.lastSeen };
-  for (const s of input.analytics) for (const [id, ts] of Object.entries(s.lastSeen || {})) if (!lastSeen[id] || lastSeen[id] < ts) lastSeen[id] = ts;
-  for (const e of input.audit) if (e.actor?.id && (!lastSeen[e.actor.id] || lastSeen[e.actor.id] < e.ts)) lastSeen[e.actor.id] = e.ts;
-  const daysAgo = (ts?: string) => (ts ? Math.floor((now.getTime() - Date.parse(ts)) / 86_400_000) : null);
-  const members = input.members
-    .map((m) => ({
-      ...m,
-      lastSeen: lastSeen[m.id] || null,
-      views: viewsByActor[m.id] || 0,
-      changes: changesByActor[m.id] || 0,
-    }))
-    .sort((a, b) => (b.lastSeen || '').localeCompare(a.lastSeen || '') || a.name.localeCompare(b.name));
-  const recency = { week: 0, month: 0, older: 0, never: 0 };
-  for (const m of members) {
-    const d = daysAgo(m.lastSeen || undefined);
-    if (d === null) recency.never++;
-    else if (d < 7) recency.week++;
-    else if (d < 30) recency.month++;
-    else recency.older++;
-  }
-
   const totalViews = Object.values(pageViews).reduce((n, v) => n + v, 0);
   return {
     from: input.days[0],
@@ -154,7 +124,7 @@ export function buildInsights(input: InsightsInput) {
       views: totalViews,
       people: activeIds.size,
       membersActive: [...activeIds].filter((id) => memberIds.has(id)).length,
-      members: input.members.length,
+      members: input.memberIds.length,
       visitorDays,
       changes: series.reduce((n, d) => n + d.changes, 0),
       profileViews: pageViews[PROFILE_ROUTE] || 0,
@@ -171,8 +141,6 @@ export function buildInsights(input: InsightsInput) {
       .map(([fn, p]) => ({ fn, ...p }))
       .sort((a, b) => b.count - a.count || b.last.localeCompare(a.last))
       .slice(0, 15),
-    recency,
-    members,
   };
 }
 

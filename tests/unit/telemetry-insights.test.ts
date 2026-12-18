@@ -51,7 +51,7 @@ describe('daily totals for insights', () => {
 });
 
 describe('buildInsights', () => {
-  const members = [{ id: 'p1', name: 'Asha Rao' }, { id: 'p2', name: 'Ben Ode' }, { id: 'p3', name: 'Cy Never' }];
+  const memberIds = ['p1', 'p2', 'p3'];
   const day1 = summarize('2026-12-19', 'analytics', [
     view({ id: 'a', ts: '2026-12-19T18:00:00Z', actor: { id: 'p1', role: 'member' } }),
     view({ id: 'b', ts: '2026-12-19T18:01:00Z', actor: null, anonId: 'v1', page: '/players/[id]', client: { channel: 'android', form: 'mobile', os: 'android' } }),
@@ -65,8 +65,8 @@ describe('buildInsights', () => {
     ev({ ts: '2026-12-20T21:00:00Z', event: 'seasons.season.updated', outcome: 'denied', fn: 'seasons-update', actor: { id: 'p2', role: 'member' } }),
   ];
   const r = buildInsights({
-    days: ['2026-12-19', '2026-12-20'], analytics: [day1], audit, lastSeen: { p3: '2026-10-01T00:00:00Z' }, members,
-    analyticsSince: '2026-12-19', auditSince: '2026-02-05', now: new Date('2026-12-21T00:00:00Z'),
+    days: ['2026-12-19', '2026-12-20'], analytics: [day1], audit, memberIds,
+    analyticsSince: '2026-12-19', auditSince: '2026-02-05',
   });
 
   it('adds up views, people, changes and problems', () => {
@@ -91,13 +91,11 @@ describe('buildInsights', () => {
     ]);
   });
 
-  it('shows each member last seen, newest first, and how recent', () => {
-    expect(r.members.map((m) => [m.id, m.lastSeen, m.views, m.changes])).toEqual([
-      ['p2', '2026-12-20T21:00:00Z', 0, 2],
-      ['p1', '2026-12-20T20:00:00Z', 1, 1],
-      ['p3', '2026-10-01T00:00:00Z', 0, 0],
-    ]);
-    expect(r.recency).toEqual({ week: 2, month: 0, older: 1, never: 0 });
+  it('has nothing per member: no names, last seen or per-person counts', () => {
+    expect(r).not.toHaveProperty('members');
+    expect(r).not.toHaveProperty('recency');
+    const text = JSON.stringify(r);
+    for (const id of memberIds) expect(text).not.toContain(id);
   });
 });
 
@@ -182,12 +180,14 @@ describe('insights-get', async () => {
     expect((await call('ad', 'super_admin')).statusCode).toBe(403);
   });
 
-  it("reads today's raw visits and lists active members by name only", async () => {
+  it("reads today's raw visits and sends club totals only, no names", async () => {
     const res = await call('sa', 'super_admin', { days: '7' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.totals.views).toBe(1);
-    expect(body.members.map((m: { name: string }) => m.name).sort()).toEqual(['Ada Admin', 'Sam Super']);
+    expect(body.totals.membersActive).toBe(1);
+    expect(body.members).toBeUndefined();
+    for (const name of ['Ada', 'Admin', 'Sam', 'Super']) expect(res.body).not.toContain(name);
     expect(res.body).not.toContain('sa@example.com');
     expect(res.body).not.toContain('4085551234');
   });
