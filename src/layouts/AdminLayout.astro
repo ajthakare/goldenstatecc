@@ -364,7 +364,7 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
 
       <!-- Main Content -->
       <main class="main-content">
-        <GetAppBanner getAppHref={mainSiteHref(Astro.url, '/get-app')} />
+        <GetAppBanner getAppHref={mainSiteHref(Astro.url, '/get-app')} signedIn={true} />
         <slot />
       </main>
     </div>

@@ -1,36 +1,40 @@
 ---
 /**
- * "The new GSCC app is here" strip for the INSTALLED web apps only (player and
- * admin). Browser tabs never show it. Sits at the top of the scrolling content,
- * so it needs none of the fixed-bar layout maths.
+ * "The new GSCC app is here" strip at the top of the page content. Sits in the
+ * scrolling content, so it needs none of the fixed-bar layout maths.
  *
- * Android only now: on iPhone/iPad the installed web app is retired and shows
- * the full-screen IosWebAppRetired screen instead. Links to /get-app (Android's
- * closed-test steps). ✕ hides it for SITE_CONFIG.app.bannerDismissDays.
- * Retiring the Android web app (once Play is public) replaces this too.
+ * Who sees it is getAppBannerTarget() in src/utils/device.ts:
+ * - installed web app: Android only (on iPhone/iPad the installed web app is
+ *   retired and shows IosWebAppRetired instead);
+ * - phone or tablet browser tab: signed-in members only, never guests.
+ * iPhone/iPad go straight to the App Store; Android to /get-app.
+ * ✕ hides it for SITE_CONFIG.app.bannerDismissDays.
  */
 import { SITE_CONFIG } from '../config';
 
 interface Props {
     /** /get-app, as an absolute main-site URL when the page is on the admin host */
     getAppHref: string;
+    /** A member is signed in on this page (browser tabs show the banner only then) */
+    signedIn: boolean;
 }
 
-const { getAppHref } = Astro.props;
+const { getAppHref, signedIn } = Astro.props;
 ---
 
 <div
     id="get-app-banner"
     class="get-app-banner"
     hidden
-    data-get-app={getAppHref}
+    data-app-store={SITE_CONFIG.app.appStoreUrl}
+    data-signed-in={signedIn ? 'true' : 'false'}
     data-dismiss-days={SITE_CONFIG.app.bannerDismissDays}
 >
     <div class="get-app-banner__text">
         <strong>The new GSCC app is here</strong>
-        <span>Faster, with proper notifications. The web app is being retired soon.</span>
+        <span>Everything you use here, and more, on your phone.</span>
     </div>
-    <a class="get-app-banner__btn" href={getAppHref} rel="noopener">Get the app</a>
+    <a class="get-app-banner__btn" href={getAppHref} rel="noopener" data-track="get-app-banner.opened">Get the app</a>
     <button type="button" class="get-app-banner__close" aria-label="Hide for now">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
@@ -39,24 +43,31 @@ const { getAppHref } = Astro.props;
 </div>
 
 <script>
+    import { getAppBannerTarget } from '../utils/device';
+
     const KEY = 'gscc-get-app-hidden-until';
     const banner = document.getElementById('get-app-banner');
-    const standalone = window.matchMedia('(display-mode: standalone)').matches
-        || (navigator as any).standalone === true;
 
-    if (banner && standalone) {
-        const hiddenUntil = parseInt(localStorage.getItem(KEY) || '0', 10);
-        // iPhone/iPad (iPadOS reports as a Mac, but only touch Macs are iPads):
-        // the retired-web-app screen covers everything there, so no banner
-        const ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
-            || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        if (!ios && !(hiddenUntil > Date.now())) {
+    if (banner) {
+        const target = getAppBannerTarget({
+            userAgent: navigator.userAgent,
+            platform: navigator.platform,
+            maxTouchPoints: navigator.maxTouchPoints,
+            standalone: window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true,
+            signedIn: banner.dataset.signedIn === 'true',
+        });
+        let hiddenUntil = 0;
+        try { hiddenUntil = parseInt(localStorage.getItem(KEY) || '0', 10); } catch {}
+
+        if (target && !(hiddenUntil > Date.now())) {
+            const link = banner.querySelector('a');
+            if (target === 'app-store' && link) link.href = banner.dataset.appStore || link.href;
             banner.hidden = false;
         }
 
         banner.querySelector('button')?.addEventListener('click', () => {
             const days = Number(banner.dataset.dismissDays) || 2;
-            localStorage.setItem(KEY, String(Date.now() + days * 24 * 60 * 60 * 1000));
+            try { localStorage.setItem(KEY, String(Date.now() + days * 24 * 60 * 60 * 1000)); } catch {}
             banner.hidden = true;
         });
     }

@@ -95,9 +95,10 @@ const vapidPublicKey = import.meta.env.PUBLIC_VAPID_PUBLIC_KEY || '';
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content={pwa.name} />
         <meta name="theme-color" content={pwa.themeColor} />
-        <!-- Safari's own "Get / Open" strip for the iPhone app, on member pages only
-             (public visitors can't use the app without a club account) -->
-        {(showPWANav || Astro.url.pathname === '/login') && <meta name="apple-itunes-app" content={`app-id=${SITE_CONFIG.app.appStoreId}`} />}
+        <!-- Safari's own "Get / Open" strip for the iPhone app, on /login only: on
+             member pages our GetAppBanner does this (in every browser), and two
+             strips would stack. Guests never see either. -->
+        {Astro.url.pathname === '/login' && <meta name="apple-itunes-app" content={`app-id=${SITE_CONFIG.app.appStoreId}`} />}
         <link rel="preload" as="font" type="font/woff2" href={interWoff2} crossorigin />
 
         <!-- Allow pages to inject additional head content -->
@@ -115,7 +116,7 @@ const vapidPublicKey = import.meta.env.PUBLIC_VAPID_PUBLIC_KEY || '';
         <div class="site-wrapper flex flex-col min-h-screen px-6 bg-noise sm:px-12" style="overflow: visible;">
             <div class="flex flex-col w-full max-w-5xl mx-auto grow" style="overflow: visible;">
                 <div class="site-header-wrapper"><Header /></div>
-                <main class="site-main grow" style="overflow: visible;">{Astro.url.pathname !== '/get-app' && <GetAppBanner getAppHref="/get-app" />}<slot /></main>
+                <main class="site-main grow" style="overflow: visible;">{Astro.url.pathname !== '/get-app' && <GetAppBanner getAppHref="/get-app" signedIn={showPWANav} />}<slot /></main>
                 <div class="site-footer-wrapper"><Footer /></div>
             </div>
         </div>
