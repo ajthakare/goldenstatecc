@@ -8,6 +8,11 @@
  *   Apple and Google)
  * Each is tagged with a player ID. Devices that are gone (Web Push 404/410,
  * Expo DeviceNotRegistered) are removed after sending.
+ *
+ * Web Push to Apple (iPhone/iPad home-screen web apps, and Safari on a Mac,
+ * which shares the address) is skipped since the iPhone web app was retired:
+ * iPhone users get notifications through the App Store app. The subscriptions
+ * stay stored, so removing isRetiredWebPush() turns them back on.
  */
 import { getStore } from '@netlify/blobs';
 import webpush from 'web-push';
@@ -58,6 +63,17 @@ export function pushStore() {
 /** Expo push tokens look like ExponentPushToken[xxxx] (older: ExpoPushToken[xxxx]). */
 export function isExpoPushToken(token: unknown): token is string {
   return typeof token === 'string' && /^Expo(nent)?PushToken\[[A-Za-z0-9_-]{8,}\]$/.test(token);
+}
+
+/** Apple's Web Push service: iPhone/iPad installed web apps (and Mac Safari). */
+export function isRetiredWebPush(endpoint: unknown): boolean {
+  if (typeof endpoint !== 'string') return false;
+  try {
+    const host = new URL(endpoint).host.toLowerCase();
+    return host === 'push.apple.com' || host.endsWith('.push.apple.com');
+  } catch {
+    return false;
+  }
 }
 
 async function sendWeb(targets: StoredWebSubscription[], payload: PushPayload): Promise<{ sent: number; gone: string[] }> {
@@ -139,7 +155,7 @@ export async function sendPushTo(playerIds: string[] | null, payload: PushPayloa
   // be read, send as before rather than to nobody.
   const active = players.length > 0 ? new Set(players.filter((p) => !loginBlock(p)).map((p) => p.id)) : null;
   const wanted = (playerId: string) => (!ids || ids.has(playerId)) && (!active || active.has(playerId));
-  const webTargets = (web || []).filter((s) => wanted(s.playerId));
+  const webTargets = (web || []).filter((s) => wanted(s.playerId) && !isRetiredWebPush(s.subscription?.endpoint));
   const expoTargets = (expo || []).filter((t) => wanted(t.playerId));
 
   const [webResult, expoResult] = await Promise.all([sendWeb(webTargets, payload), sendExpo(expoTargets, payload)]);

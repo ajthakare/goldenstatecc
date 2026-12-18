@@ -1,0 +1,127 @@
+---
+/**
+ * The installed web app is retired on iPhone and iPad: opened from the home
+ * screen, every page shows this full-screen "get the App Store app" screen
+ * instead of the page. Player and admin web apps both.
+ *
+ * Not affected: the website in any browser tab, and
+ * Android's installed web app (it keeps the GetAppBanner until the Play app is
+ * public). Web push to iPhones stops server-side (_push-utils.ts).
+ *
+ * The inline script runs as the parser reaches it (first thing in <body>), so
+ * the page behind is hidden before it ever paints. The check is the same as
+ * isIosInstalledWebApp() in src/utils/device.ts.
+ */
+import { SITE_CONFIG } from '../config';
+import logo from '../assets/GSCC.svg';
+
+---
+
+<div id="ios-retired" class="ios-retired" hidden role="dialog" aria-modal="true" aria-labelledby="ios-retired-title">
+    <div class="ios-retired__card">
+        <img src={logo.src} alt="" width="72" height="72" class="ios-retired__crest" />
+        <p class="ios-retired__kicker">Golden State Cricket Club</p>
+        <h1 id="ios-retired-title" class="ios-retired__title">This web app has moved to the App Store</h1>
+        <p class="ios-retired__text">
+            The web app no longer works on iPhone. Get the free GSCC app instead: everything the web app had, and more.
+        </p>
+        <p class="ios-retired__text">Sign in with the same email and password you use on the website.</p>
+        <a class="ios-retired__store" href={SITE_CONFIG.app.appStoreUrl} rel="noopener" data-track="ios-retired.app-store.opened">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M16.37 12.64c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.6-.75 3-.75s1.79.75 3.01.72c1.25-.02 2.04-1.13 2.8-2.25.88-1.29 1.24-2.54 1.26-2.6-.03-.01-2.42-.93-2.47-3.71zM14.08 5.9c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z" />
+            </svg>
+            Download on the App Store
+        </a>
+        <p class="ios-retired__note">Web notifications on this iPhone have stopped too. The app sends them now.</p>
+    </div>
+</div>
+<script is:inline>
+    (function () {
+        var standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+        var ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
+            || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (standalone && ios) {
+            document.documentElement.classList.add('ios-web-app-retired');
+            document.getElementById('ios-retired').hidden = false;
+        }
+    })();
+</script>
+
+<style is:global>
+    html.ios-web-app-retired,
+    html.ios-web-app-retired body {
+        overflow: hidden;
+        height: 100%;
+    }
+    html.ios-web-app-retired body > *:not(#ios-retired) {
+        display: none !important;
+    }
+</style>
+
+<style>
+    .ios-retired {
+        position: fixed;
+        inset: 0;
+        z-index: 10000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: calc(env(safe-area-inset-top, 0px) + 1.5rem) 1.25rem calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
+        background: #1A1614;
+        border-top: 3px solid #C9A227;
+        overflow-y: auto;
+        font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+    }
+    .ios-retired[hidden] {
+        display: none;
+    }
+    .ios-retired__card {
+        width: 100%;
+        max-width: 24rem;
+        text-align: center;
+        color: rgba(255, 255, 255, 0.82);
+    }
+    .ios-retired__crest {
+        display: block;
+        margin: 0 auto 1rem;
+    }
+    .ios-retired__kicker {
+        margin: 0;
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #E9C86B;
+    }
+    .ios-retired__title {
+        margin: 0.5rem 0 1rem;
+        font-size: 1.6rem;
+        line-height: 1.15;
+        font-weight: 800;
+        color: #fff;
+    }
+    .ios-retired__text {
+        margin: 0 0 0.75rem;
+        font-size: 1rem;
+        line-height: 1.5;
+    }
+    .ios-retired__store {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        margin: 1.5rem 0 1rem;
+        padding: 0.95rem 1rem;
+        background: #E9C86B;
+        color: #1A1614;
+        border-radius: 0.75rem;
+        font-size: 1.05rem;
+        font-weight: 700;
+        text-decoration: none;
+    }
+    .ios-retired__note {
+        margin: 0;
+        font-size: 0.85rem;
+        color: rgba(255, 255, 255, 0.6);
+    }
+</style>

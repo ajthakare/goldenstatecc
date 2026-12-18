@@ -44,6 +44,8 @@ export const TRACKED_CONTROLS = [
   'feed.link.opened',
   'get-app.app-store.opened',
   'get-app.play-store.opened',
+  'ios-retired.app-store.opened',
+  'get-app-banner.opened',
 ] as const;
 export type TrackedControl = (typeof TRACKED_CONTROLS)[number];
 

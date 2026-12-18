@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { detectStorePlatform } from '../../src/utils/device';
+import { detectStorePlatform, isIosInstalledWebApp, getAppBannerTarget } from '../../src/utils/device';
 import { hostRedirect, mainSiteHref } from '../../src/middleware/hosts';
 import { SITE_CONFIG } from '../../src/config';
 
@@ -61,5 +61,74 @@ describe('/get-app links', () => {
     const toml = readFileSync('netlify.toml', 'utf8');
     expect(toml).toMatch(/from = "\/install-guide"\s+to = "\/get-app"\s+status = 301\s+force = true/);
     expect(toml).toMatch(/from = "\/install-guide\/\*"\s+to = "\/get-app"\s+status = 301\s+force = true/);
+  });
+});
+
+describe('retired iPhone web app', () => {
+  it('blocks only the installed web app on iPhone and iPad', () => {
+    expect(isIosInstalledWebApp({ userAgent: UA.iphone, standalone: true })).toBe(true);
+    expect(isIosInstalledWebApp({ userAgent: UA.ipad, standalone: true })).toBe(true);
+    // iPadOS reports as a Mac; only an iPad has touch
+    expect(isIosInstalledWebApp({ userAgent: UA.mac, platform: 'MacIntel', maxTouchPoints: 5, standalone: true })).toBe(true);
+  });
+
+  it('leaves browser tabs, Android and computers alone', () => {
+    expect(isIosInstalledWebApp({ userAgent: UA.iphone, standalone: false })).toBe(false);
+    expect(isIosInstalledWebApp({ userAgent: UA.android, standalone: true })).toBe(false);
+    expect(isIosInstalledWebApp({ userAgent: UA.mac, platform: 'MacIntel', maxTouchPoints: 0, standalone: true })).toBe(false);
+    expect(isIosInstalledWebApp({ userAgent: UA.windows, standalone: true })).toBe(false);
+  });
+
+  it('is on every page of the player and admin web apps, first in <body>', () => {
+    for (const file of ['src/layouts/Layout.astro', 'src/layouts/AdminLayout.astro']) {
+      const src = readFileSync(file, 'utf8');
+      const body = src.indexOf('<body');
+      const block = src.indexOf('<IosWebAppRetired');
+      expect(block, file).toBeGreaterThan(body);
+      // nothing visible is rendered between <body> and the block
+      expect(src.slice(src.indexOf('>', body) + 1, block).replace(/<!--[\s\S]*?-->/g, '').trim(), file).toBe('');
+    }
+  });
+
+  it('runs the same check inline as isIosInstalledWebApp, and links to the App Store', () => {
+    const src = readFileSync('src/components/IosWebAppRetired.astro', 'utf8');
+    expect(src).toContain('<script is:inline>');
+    expect(src).toContain("(display-mode: standalone)");
+    expect(src).toContain("navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1");
+    expect(src).toContain('SITE_CONFIG.app.appStoreUrl');
+    expect(src).not.toMatch(/Safari/); // members use any browser: wording stays generic
+  });
+});
+
+describe('"new GSCC app" banner', () => {
+  const t = (ua: string, standalone: boolean, signedIn: boolean, extra: { platform?: string; maxTouchPoints?: number } = {}) =>
+    getAppBannerTarget({ userAgent: ua, standalone, signedIn, ...extra });
+
+  it('shows in phone and tablet browsers for signed-in members only', () => {
+    expect(t(UA.iphone, false, true)).toBe('app-store');
+    expect(t(UA.ipad, false, true)).toBe('app-store');
+    expect(t(UA.mac, false, true, { platform: 'MacIntel', maxTouchPoints: 5 })).toBe('app-store');
+    expect(t(UA.android, false, true)).toBe('get-app');
+    // guests never
+    expect(t(UA.iphone, false, false)).toBeNull();
+    expect(t(UA.android, false, false)).toBeNull();
+  });
+
+  it('never shows on computers', () => {
+    expect(t(UA.mac, false, true, { platform: 'MacIntel', maxTouchPoints: 0 })).toBeNull();
+    expect(t(UA.windows, false, true)).toBeNull();
+  });
+
+  it('keeps the Android installed web app banner; none in the retired iPhone web app', () => {
+    expect(t(UA.android, true, true)).toBe('get-app');
+    expect(t(UA.android, true, false)).toBe('get-app');
+    expect(t(UA.iphone, true, true)).toBeNull();
+  });
+
+  it("is told who is signed in, and Safari's own strip stays on /login only", () => {
+    const layout = readFileSync('src/layouts/Layout.astro', 'utf8');
+    expect(layout).toContain('<GetAppBanner getAppHref="/get-app" signedIn={showPWANav} />');
+    expect(layout).toContain("{Astro.url.pathname === '/login' && <meta name=\"apple-itunes-app\"");
+    expect(readFileSync('src/layouts/AdminLayout.astro', 'utf8')).toContain('signedIn={true}');
   });
 });
