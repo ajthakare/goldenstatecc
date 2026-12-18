@@ -1,7 +1,7 @@
 import type { Context } from '@netlify/functions';
 import { sessionFromHeaders } from '../../src/middleware/auth';
 import { isCurrentAdmin } from './_admin-auth';
-import { pushStore, WEB_KEY, EXPO_KEY } from './_push-utils';
+import { pushStore, WEB_KEY, EXPO_KEY, isRetiredWebPush } from './_push-utils';
 
 export default async (req: Request, _context: Context) => {
   const session = sessionFromHeaders(req.headers);
@@ -13,11 +13,13 @@ export default async (req: Request, _context: Context) => {
   }
 
   const store = pushStore();
-  const [web, app] = await Promise.all([
-    store.get(WEB_KEY, { type: 'json' }) as Promise<{ playerId?: string }[] | null>,
+  const [allWeb, app] = await Promise.all([
+    store.get(WEB_KEY, { type: 'json' }) as Promise<{ playerId?: string; subscription?: { endpoint?: string } }[] | null>,
     store.get(EXPO_KEY, { type: 'json' }) as Promise<{ playerId?: string }[] | null>,
   ]);
-  const webCount = web?.length ?? 0;
+  // iPhone web push is retired (never sent), so it isn't counted either
+  const web = (allWeb || []).filter((s) => !isRetiredWebPush(s.subscription?.endpoint));
+  const webCount = web.length;
   const appCount = app?.length ?? 0;
 
   // Devices per player, so the admin page can offer "send to chosen players"

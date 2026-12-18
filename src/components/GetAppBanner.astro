@@ -4,9 +4,10 @@
  * admin). Browser tabs never show it. Sits at the top of the scrolling content,
  * so it needs none of the fixed-bar layout maths.
  *
- * iPhone → straight to the App Store; anything else → /get-app (Android's
+ * Android only now: on iPhone/iPad the installed web app is retired and shows
+ * the full-screen IosWebAppRetired screen instead. Links to /get-app (Android's
  * closed-test steps). ✕ hides it for SITE_CONFIG.app.bannerDismissDays.
- * Step 2 of retiring the web apps replaces this with a full-screen block.
+ * Retiring the Android web app (once Play is public) replaces this too.
  */
 import { SITE_CONFIG } from '../config';
 
@@ -22,7 +23,6 @@ const { getAppHref } = Astro.props;
     id="get-app-banner"
     class="get-app-banner"
     hidden
-    data-app-store={SITE_CONFIG.app.appStoreUrl}
     data-get-app={getAppHref}
     data-dismiss-days={SITE_CONFIG.app.bannerDismissDays}
 >
@@ -46,12 +46,11 @@ const { getAppHref } = Astro.props;
 
     if (banner && standalone) {
         const hiddenUntil = parseInt(localStorage.getItem(KEY) || '0', 10);
-        if (!(hiddenUntil > Date.now())) {
-            // iPhone/iPad (iPadOS reports as a Mac, but only touch Macs are iPads)
-            const ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
-                || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-            const link = banner.querySelector('a');
-            if (ios && link) link.href = banner.dataset.appStore || link.href;
+        // iPhone/iPad (iPadOS reports as a Mac, but only touch Macs are iPads):
+        // the retired-web-app screen covers everything there, so no banner
+        const ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
+            || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (!ios && !(hiddenUntil > Date.now())) {
             banner.hidden = false;
         }
 

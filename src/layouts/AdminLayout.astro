@@ -7,6 +7,7 @@ import logo from '../assets/GSCC.svg';
 import AdminPWATopBar from '../components/AdminPWATopBar.astro';
 import AdminPWABottomNav from '../components/AdminPWABottomNav.astro';
 import GetAppBanner from '../components/GetAppBanner.astro';
+import IosWebAppRetired from '../components/IosWebAppRetired.astro';
 import { validateAdminSession } from '../middleware/auth';
 import { getAdminNavAccess } from '../../netlify/functions/_admin-auth';
 import { mainSiteHref } from '../middleware/hosts';
@@ -98,6 +99,8 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
     <link rel="preload" as="font" type="font/woff2" href={interWoff2} crossorigin />
   </head>
   <body class="antialiased text-body">
+    <!-- Installed admin web app on iPhone/iPad: retired, shows only the App Store screen -->
+    <IosWebAppRetired browserHref={Astro.url.href} />
     <!-- Admin PWA chrome: top bar + bottom nav (visible only in standalone mode via CSS) -->
     <AdminPWATopBar />
     <AdminPWABottomNav />

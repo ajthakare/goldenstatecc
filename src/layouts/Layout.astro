@@ -9,6 +9,7 @@ import StickySocial from '../components/StickySocial.astro';
 import PWATopBar from '../components/PWATopBar.astro';
 import PWABottomNav from '../components/PWABottomNav.astro';
 import GetAppBanner from '../components/GetAppBanner.astro';
+import IosWebAppRetired from '../components/IosWebAppRetired.astro';
 import { SITE_CONFIG } from '../config';
 import { validateAdminSession, isMember } from '../middleware/auth';
 
@@ -103,6 +104,8 @@ const vapidPublicKey = import.meta.env.PUBLIC_VAPID_PUBLIC_KEY || '';
         <slot name="head" />
     </head>
     <body class="antialiased text-body" data-pwa-nav={showPWANav ? 'true' : 'false'} style="background-color: var(--color-bg-body);">
+        <!-- Installed web app on iPhone/iPad: retired, shows only the App Store screen -->
+        <IosWebAppRetired browserHref={Astro.url.href} />
 
         <!-- PWA chrome: top bar + bottom nav (visible only in standalone mode via CSS) -->
         { showPWANav && <PWATopBar /> }

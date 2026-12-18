@@ -86,7 +86,7 @@ import registerDevice from '../../netlify/functions/push-register-device';
 import webSubscribe from '../../netlify/functions/push-subscribe';
 import webUnsubscribe from '../../netlify/functions/push-unsubscribe';
 import { handler as accountDelete } from '../../netlify/functions/account-delete';
-import { sendPushToAll, sendPushToPlayers } from '../../netlify/functions/_push-utils';
+import { sendPushToAll, sendPushToPlayers, isRetiredWebPush } from '../../netlify/functions/_push-utils';
 import { createSession, hashPassword } from '../../src/middleware/auth';
 import { loginBlock } from '../../netlify/functions/_login-status';
 import { _resetAdminAuthCache } from '../../netlify/functions/_admin-auth';
@@ -256,6 +256,18 @@ describe('sending pushes to browsers and the app', () => {
     expect(expoMessages.map((m) => m.to)).toEqual([TOKEN_A]);
   });
 
+  it('skips iPhone web push (retired web app) but keeps the subscription stored', async () => {
+    const apple = 'https://web.push.apple.com/QGt1aBcD';
+    put('push-subscriptions', 'subscriptions', [
+      ...read('push-subscriptions', 'subscriptions'),
+      { playerId: 'p1', email: 'p1@example.com', subscription: { endpoint: apple }, createdAt: 'x' },
+    ]);
+    const result = await sendPushToAll({ title: 't', body: 'b' });
+    expect(result.sent).toBe(4);
+    expect(webSent).not.toContain(apple);
+    expect(read('push-subscriptions', 'subscriptions').map((s: any) => s.subscription.endpoint)).toContain(apple);
+  });
+
   it('does not call the Expo service when no phone is targeted', async () => {
     await sendPushToPlayers(['p2'], { title: 't', body: 'b' });
     expect(expoFetch).not.toHaveBeenCalled();
@@ -363,5 +375,16 @@ describe('account-delete', () => {
 
     put('players', 'players-all', [member({ role_auth: 'super_admin' }), member({ id: 'p2', role_auth: 'super_admin' })]);
     expect((await del('p1', { password: 'secret-password' }, 'super_admin')).statusCode).toBe(200);
+  });
+});
+
+describe('isRetiredWebPush', () => {
+  it("matches Apple's Web Push service only", () => {
+    expect(isRetiredWebPush('https://web.push.apple.com/QGt1aBcD')).toBe(true);
+    expect(isRetiredWebPush('https://WEB.PUSH.APPLE.COM/x')).toBe(true);
+    expect(isRetiredWebPush('https://fcm.googleapis.com/fcm/send/abc')).toBe(false);
+    expect(isRetiredWebPush('https://push.apple.com.evil.example/x')).toBe(false);
+    expect(isRetiredWebPush('not a url')).toBe(false);
+    expect(isRetiredWebPush(undefined)).toBe(false);
   });
 });

@@ -11,3 +11,23 @@ export function detectStorePlatform(userAgent: string | null | undefined): Store
   if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
   return 'other';
 }
+
+export interface InstalledAppSignals {
+  userAgent: string;
+  /** navigator.platform: iPadOS reports 'MacIntel' */
+  platform?: string;
+  maxTouchPoints?: number;
+  /** display-mode: standalone, or Safari's navigator.standalone */
+  standalone: boolean;
+}
+
+/**
+ * True for the installed (home-screen) web app on an iPhone or iPad, which is
+ * retired: IosWebAppRetired.astro runs the same check inline before paint.
+ * A touch-screen "Mac" is an iPad; a real Mac has no touch points.
+ */
+export function isIosInstalledWebApp(s: InstalledAppSignals): boolean {
+  if (!s.standalone) return false;
+  return /iphone|ipad|ipod/i.test(s.userAgent || '')
+    || (s.platform === 'MacIntel' && (s.maxTouchPoints || 0) > 1);
+}
