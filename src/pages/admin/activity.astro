@@ -6,7 +6,7 @@ import { sessionFromHeaders } from '../../middleware/auth';
 import { isCurrentSuperAdmin } from '../../../netlify/functions/_admin-auth';
 
 // Who did what, from where, and what failed (the telemetry audit stream).
-// Super admins only, like /admin/audit-logs, which this replaces after the
+// Super admins only. Replaced /admin/audit-logs (retired Dec 2026, now a redirect here) after the
 // side-by-side week. Club data: never shared outside the club.
 const session = sessionFromHeaders(Object.fromEntries(Astro.request.headers));
 if (!session) return Astro.redirect('/admin/login');
