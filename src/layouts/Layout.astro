@@ -105,7 +105,7 @@ const vapidPublicKey = import.meta.env.PUBLIC_VAPID_PUBLIC_KEY || '';
     </head>
     <body class="antialiased text-body" data-pwa-nav={showPWANav ? 'true' : 'false'} style="background-color: var(--color-bg-body);">
         <!-- Installed web app on iPhone/iPad: retired, shows only the App Store screen -->
-        <IosWebAppRetired browserHref={Astro.url.href} />
+        <IosWebAppRetired />
 
         <!-- PWA chrome: top bar + bottom nav (visible only in standalone mode via CSS) -->
         { showPWANav && <PWATopBar /> }

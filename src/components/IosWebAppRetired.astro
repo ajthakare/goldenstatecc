@@ -15,12 +15,6 @@
 import { SITE_CONFIG } from '../config';
 import logo from '../assets/GSCC.svg';
 
-interface Props {
-    /** Where "Continue in your browser" goes: the page being blocked */
-    browserHref: string;
-}
-
-const { browserHref } = Astro.props;
 ---
 
 <div id="ios-retired" class="ios-retired" hidden role="dialog" aria-modal="true" aria-labelledby="ios-retired-title">
@@ -39,9 +33,6 @@ const { browserHref } = Astro.props;
             Download on the App Store
         </a>
         <p class="ios-retired__note">Web notifications on this iPhone have stopped too. The app sends them now.</p>
-        <a class="ios-retired__browser" href={browserHref} target="_blank" rel="noopener" data-track="ios-retired.browser.opened">
-            Continue in your browser
-        </a>
     </div>
 </div>
 <script is:inline>
@@ -129,17 +120,8 @@ const { browserHref } = Astro.props;
         text-decoration: none;
     }
     .ios-retired__note {
-        margin: 0 0 1.25rem;
+        margin: 0;
         font-size: 0.85rem;
         color: rgba(255, 255, 255, 0.6);
-    }
-    .ios-retired__browser {
-        display: inline-block;
-        padding: 0.6rem 0.75rem;
-        font-size: 0.9rem;
-        font-weight: 600;
-        color: rgba(255, 255, 255, 0.85);
-        text-decoration: underline;
-        text-underline-offset: 3px;
     }
 </style>

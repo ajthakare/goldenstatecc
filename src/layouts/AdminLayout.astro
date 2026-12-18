@@ -100,7 +100,7 @@ if ((needFinanceCheck || needHighlightsCheck) && cookieHeader && userRole === 'a
   </head>
   <body class="antialiased text-body">
     <!-- Installed admin web app on iPhone/iPad: retired, shows only the App Store screen -->
-    <IosWebAppRetired browserHref={Astro.url.href} />
+    <IosWebAppRetired />
     <!-- Admin PWA chrome: top bar + bottom nav (visible only in standalone mode via CSS) -->
     <AdminPWATopBar />
     <AdminPWABottomNav />
