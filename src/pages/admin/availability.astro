@@ -1237,6 +1237,7 @@ if (!isAdminUser) {
   import { escapeHtml, populateTeamFilter as _populateTeamFilter } from '../../utils/admin-ui';
   import { createDutySuggester } from '../../utils/duty-suggestions-panel';
   import { fixtureEditState } from '../../utils/fixtureLock';
+  import { computeReportingTime } from '../../utils/reportingTime';
   let seasons = [];
   let fixtures = [];
   let availabilityRecords = [];
@@ -2612,33 +2613,6 @@ if (!isAdminUser) {
   }
 
   // ==================== Team Announcement Functions ====================
-
-  // Compute reporting time from a fixture's start time and division.
-  // Rules: 8:30 AM games always report at 8:00 AM. Otherwise T40/C2 = 60 min before,
-  // T20/T30 = 45 min before, unknown formats default to 45 min.
-  function computeReportingTime(fixture) {
-    const timeStr = (fixture.time || '').trim();
-    if (timeStr === '8:30 AM') return '8:00 AM';
-
-    const m = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-    if (!m) return timeStr;
-
-    const division = (fixture.division || '').toUpperCase();
-    let offsetMin = 45;
-    if (division.startsWith('T40') || division.startsWith('C2')) offsetMin = 60;
-    else if (division.startsWith('T20') || division.startsWith('T30')) offsetMin = 45;
-
-    let hours = parseInt(m[1], 10);
-    const minutes = parseInt(m[2], 10);
-    const period = m[3].toUpperCase();
-    let total = (hours % 12) * 60 + minutes + (period === 'PM' ? 720 : 0) - offsetMin;
-    if (total < 0) total += 1440;
-    const h = Math.floor(total / 60);
-    const min = total % 60;
-    const newPeriod = h >= 12 ? 'PM' : 'AM';
-    const display = h % 12 || 12;
-    return `${display}:${String(min).padStart(2, '0')} ${newPeriod}`;
-  }
 
   function getTeamEmoji(teamName) {
     const t = (teamName || '').toLowerCase();
