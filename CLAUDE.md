@@ -158,6 +158,7 @@ Roles: `member`, `admin`, `super_admin`. Members sign in at `/login`; admins too
 - Web Push via VAPID keys (`web-push`) and Expo push (`expo-tokens`). Members subscribe (`push-subscribe`, `push-unsubscribe`, `push-register-device`); subscriptions in `push-subscriptions`
 - `/admin/notifications`: presets, title/body/link, preview, subscriber count (`push-send`, `push-subscriber-count`). Can target everyone, **Notification Groups** (live role-based groups derived from active-season `/admin/seasons`, `/admin/roster`, and `/admin/players` — all-teams & per-team Captains/VCs, per-team core squads, Club Umpires, Admins — plus saved custom groups in `notification-groups/groups-all` and optional role-group templates in `notification-groups/role-templates`), or specific player IDs
 - Players newly assigned to an upcoming umpiring duty get a push (`umpiring-duties-update`)
+- Match reminders (`src/utils/matchReminders.ts`) go to a game's playing XI (selected and still available), read when sending. No XI, no reminder. The reporting time is `src/utils/reportingTime.ts`, shared with the team announcement
 
 ## Scheduled Jobs (`schedule()` in `netlify/functions/`)
 
@@ -173,8 +174,10 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `schedule-club-feed` | Every 6h (:15 UTC) | Rebuilds the stored Club Feed |
 | `schedule-telemetry-rollup` | Daily 1:30 AM (2:30 in summer) | Telemetry: yesterday's raw events → `daily/<day>.ndjson` + totals, then monthly totals, in `analytics` and `audit-trail`; catches up missed days (last 7). Then analytics retention: raw visit blobs after 35 days (once in the daily file), visit details after ~13 months; totals and the whole audit trail kept |
 | `schedule-overlay-clear` | Sun 11 PM | Clears the stream overlay match IDs so next weekend's streams start without a ticker |
+| `schedule-match-evening` | Fri + Sat 8 PM | Match reminder to the playing XI of each of tomorrow's games |
+| `schedule-match-day` | Sat + Sun, every 15 min in the daytime | Match reminder to the playing XI 2 hours before each game |
 
-`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state) `analytics` (raw usage events, too big for the one-file backup) aren't in it. `audit-trail` is, but only its rollup files (`daily/`, `monthly/`), not the one-blob-per-event `raw/`. Add new stores there.
+`backup-weekly` has its own store list; `player-profiles`, `winter-checkin`, `social-feed`, `stream-overlay` (match-day state), `match-reminders` (what was sent), `analytics` (raw usage events, too big for the one-file backup) aren't in it. `audit-trail` is, but only its rollup files (`daily/`, `monthly/`), not the one-blob-per-event `raw/`. Add new stores there.
 
 ## Live Score and Streaming Overlays
 
@@ -263,6 +266,7 @@ Netlify only runs these on the published deploy. Times are Pacific (cron is UTC)
 | `player-profiles` | Profile stats, feed milestones/events/hidden posts, stored Club Feed (`club-feed`) |
 | `social-feed` | Merged Instagram + YouTube feed and the Instagram token |
 | `stream-overlay` | Current CricClubs match ID per team for the stream overlays (`match-ids`) |
+| `match-reminders` | Which match reminders were sent, per match date (`sent-<date>`), so none goes twice |
 | `push-subscriptions` | One `subscriptions` list, each tagged with its player ID |
 | `notification-groups` | `groups-all`: saved custom notification groups (members + optional default message template); `role-templates`: optional message templates for live role-based groups |
 | `password-reset-requests` | Reset requests for super admins |
