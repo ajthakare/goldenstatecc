@@ -53,7 +53,7 @@ goldenstatecc/
 │   ├── media/                      # Gallery photos (add images here!)
 │   ├── documents/                  # gscc/ and ncca/ PDFs for /documents
 │   ├── overlay/                    # fit.js (scales overlays to the source size), unused index.html
-│   ├── sponsors/, icons/, images/, install-guide/, screenshots/
+│   ├── sponsors/, icons/, images/, screenshots/
 │   ├── manifest.json               # Player PWA (start_url /app)
 │   ├── manifest-admin.json         # Admin PWA (start_url /admin/app, scope /admin/)
 │   └── sw.js                       # Service worker (push notifications)
