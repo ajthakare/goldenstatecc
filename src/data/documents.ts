@@ -26,12 +26,6 @@ export const DOCUMENTS: ClubDocument[] = [
     description: 'Arrival, parking, team area and ground rules for our home ground at Ochoa Middle School, Hayward.',
   },
   {
-    folder: 'gscc',
-    file: 'How to Install the GSCC App.pdf',
-    title: 'How to Install the GSCC App',
-    description: 'Add the GSCC app to your iPhone home screen from Safari or Chrome. No App Store needed.',
-  },
-  {
     folder: 'ncca',
     file: '2026 NCCA Winter T20 Standing Rules - Oct 31 2026.pdf',
     title: 'NCCA Winter T20 Standing Rules 2026',
